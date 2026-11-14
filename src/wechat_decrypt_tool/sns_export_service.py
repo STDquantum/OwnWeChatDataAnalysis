@@ -26,15 +26,7 @@ from .chat_helpers import _load_contact_rows, _pick_display_name, _resolve_accou
 from .account_identity import resolve_account_self_username
 from .logging_config import get_logger
 from .media_helpers import _detect_image_media_type, _read_and_maybe_decrypt_media, _resolve_account_wxid_dir
-from .export_integrity import (
-    IntegrityZipWriter,
-    export_css,
-    prepare_html_zip_assets,
-    protect_html_document_with_external_assets,
-    write_active_html_zip_integrity,
-    write_zip_integrity_sidecars,
-)
-from .native_core_export import encrypt_export_file_and_remove_source, erase_export_content_key
+from .export_integrity import export_css
 from .native_core_telemetry import record_product_event
 from .xlsx_export import build_xlsx_workbook
 
@@ -81,6 +73,7 @@ ExportOutputMode = Literal["zip", "folder"]
 _INVALID_PATH_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _HEX_ONLY_RE = re.compile(r"[^0-9a-fA-F]+")
 _SNS_EXPORT_DOWNLOAD_CONCURRENCY = 50
+_SNS_EXPORT_MEDIA_RETRY_CONCURRENCY = 8
 
 
 @dataclass(frozen=True)
@@ -307,6 +300,28 @@ _SNS_INCREMENTAL_STATE_NAME = ".wechat-sns-export.json"
 _SNS_INCREMENTAL_SCHEMA_VERSION = 2
 
 
+def _sns_baseline_name(export_format: str) -> str:
+    return f".wechat-sns-export.{export_format}.json"
+
+
+def _read_sns_baseline(directory: Path, export_format: str) -> dict[str, Any]:
+    path = directory / _sns_baseline_name(export_format)
+    if not path.is_file():
+        path = directory / _SNS_INCREMENTAL_STATE_NAME
+        if not path.is_file():
+            return {}
+        try:
+            legacy = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {"invalid": True}
+        return legacy if isinstance(legacy, dict) and legacy.get("format") == export_format else {}
+    try:
+        baseline = json.loads(path.read_text(encoding="utf-8"))
+        return baseline if isinstance(baseline, dict) else {"invalid": True}
+    except (OSError, ValueError):
+        return {"invalid": True}
+
+
 def _safe_folder_component(value: Any, *, fallback: str) -> str:
     name = (_safe_name(str(value or ""), max_len=100) or fallback).rstrip(". ")
     if name.upper() in {
@@ -473,6 +488,8 @@ def _prepare_incremental_baseline(
         user_states[username] = state
         semantic_keys = {"displayName", "output", "profileFingerprint", "coverFingerprint", "posts"}
         if any(state.get(key) != old_user.get(key) for key in semantic_keys):
+            changed.add(username)
+        if export_format == "html" and Path(output).with_suffix(".json").name not in state["managedFiles"]:
             changed.add(username)
         managed_paths = {
             str(value or "").replace("\\", "/").lstrip("/")
@@ -795,14 +812,32 @@ def _resolve_sns_exact_cached_image_path(
     return None
 
 
+def _sns_export_image_key(post_id: str, media_id: str, original: bool, url: str, key: str) -> str:
+    source = "url" if original else "thumb"
+    if post_id and media_id:
+        ident = f"snsimg|{source}|{post_id}|{media_id}"
+    else:
+        ident = f"snsimg|{source}|{url}|{key}"
+    return hashlib.md5(ident.encode("utf-8", errors="ignore")).hexdigest()
+
+
+def _sns_export_video_key(post_id: str, media_id: str, url: str, key: str) -> str:
+    ident = f"snsvid|{post_id.strip()}|{media_id.strip()}|{url}|{key}"
+    return hashlib.md5(ident.encode("utf-8", errors="ignore")).hexdigest()
+
+
 def _collect_sns_remote_media_tasks(
     *,
     wxid_dir: Optional[Path],
     posts: list[dict[str, Any]],
     use_cache: bool,
+    reusable_media: Optional[dict[str, str]] = None,
+    archived_post_ids: Optional[set[str]] = None,
 ) -> list[SnsRemoteMediaTask]:
     tasks: list[SnsRemoteMediaTask] = []
     seen: set[str] = set()
+    reusable_media = reusable_media or {}
+    archived_post_ids = archived_post_ids or set()
 
     def add(task: SnsRemoteMediaTask) -> None:
         task_id = _sns_remote_media_task_id(task)
@@ -812,7 +847,8 @@ def _collect_sns_remote_media_tasks(
 
     for post in posts:
         media_list = post.get("media") if isinstance(post.get("media"), list) else []
-        media_entries = [(media, False) for media in media_list]
+        post_id = str(post.get("id") or post.get("tid") or "").strip()
+        media_entries = [] if post_id in archived_post_ids else [(media, False) for media in media_list]
         comments = post.get("comments") if isinstance(post.get("comments"), list) else []
         for comment in comments:
             if not isinstance(comment, dict):
@@ -825,6 +861,7 @@ def _collect_sns_remote_media_tasks(
             post_type = 1
         for media_raw, is_comment_image in media_entries:
             media = media_raw if isinstance(media_raw, dict) else {}
+            media_id = str(media.get("id") or "").strip()
             try:
                 media_type = int(media.get("type") or 0)
             except Exception:
@@ -836,6 +873,13 @@ def _collect_sns_remote_media_tasks(
                 prefer_thumb=prefer_thumb,
             )
             if media_type == 6 and image_is_original:
+                image_url = ""
+            fixed_image_url = _fix_sns_cdn_url(
+                image_url, token=image_token, is_video=False, force_original=image_is_original,
+            )
+            if _sns_export_image_key(
+                post_id, media_id, image_is_original, fixed_image_url or image_url, image_key,
+            ) in reusable_media:
                 image_url = ""
             if image_url:
                 size = media.get("size") if isinstance(media.get("size"), dict) else {}
@@ -872,10 +916,11 @@ def _collect_sns_remote_media_tasks(
 
             if media_type == 6:
                 video_url = str(media.get("url") or "").strip()
-                if video_url:
+                video_key = str(media.get("videoKey") or "")
+                video_token = _sns_media_token_value(media)
+                fixed_video_url = _fix_sns_cdn_url(video_url, token=video_token, is_video=True)
+                if video_url and _sns_export_video_key(post_id, media_id, fixed_video_url, video_key) not in reusable_media:
                     local_video = None
-                    post_id = str(post.get("id") or post.get("tid") or "").strip()
-                    media_id = str(media.get("id") or "").strip()
                     if use_cache and wxid_dir is not None and post_id and media_id:
                         try:
                             local_video = _resolve_sns_cached_video_path(wxid_dir, post_id, media_id)
@@ -886,20 +931,25 @@ def _collect_sns_remote_media_tasks(
                             SnsRemoteMediaTask(
                                 kind="video",
                                 url=video_url,
-                                key=str(media.get("videoKey") or ""),
-                                token=_sns_media_token_value(media),
+                                key=video_key,
+                                token=video_token,
                             )
                         )
 
             live_photo = media.get("livePhoto") if isinstance(media.get("livePhoto"), dict) else {}
             live_url = str(live_photo.get("url") or "").strip()
-            if live_url:
+            live_key = str(live_photo.get("key") or media.get("videoKey") or "")
+            live_token = _pick_sns_media_str(live_photo.get("token"))
+            fixed_live_url = _fix_sns_cdn_url(
+                live_url, token=live_token or _sns_media_token_value(media), is_video=True,
+            )
+            if live_url and _sns_export_video_key("", "", fixed_live_url, live_key) not in reusable_media:
                 add(
                     SnsRemoteMediaTask(
                         kind="video",
                         url=live_url,
-                        key=str(live_photo.get("key") or media.get("videoKey") or ""),
-                        token=_pick_sns_media_str(live_photo.get("token")),
+                        key=live_key,
+                        token=live_token,
                     )
                 )
     return tasks
@@ -1265,7 +1315,6 @@ class ExportJob:
     options: dict[str, Any] = field(default_factory=dict)
     progress: ExportProgress = field(default_factory=ExportProgress)
     cancel_requested: bool = False
-    content_key: Optional[bytearray] = field(default=None, repr=False)
 
     def to_public_dict(self) -> dict[str, Any]:
         public_options = {
@@ -1408,12 +1457,12 @@ class SnsExportManager:
             desired_user_paths[username] = str(user_state.get("output") or "")
             if desired_user_paths[username]:
                 original_user_paths[desired_user_paths[username]] = username
+                if export_format == "html":
+                    original_user_paths[Path(desired_user_paths[username]).with_suffix(".json").name] = username
 
         old_files = old_state.get("files") if isinstance(old_state.get("files"), dict) else {}
         old_users = old_state.get("users") if isinstance(old_state.get("users"), dict) else {}
         effective_changed_users = set(changed_users)
-        if old_state.get("pendingMedia"):
-            effective_changed_users.update(desired_user_paths)
 
         current_files: dict[str, Any] = {}
         staged: list[dict[str, Any]] = []
@@ -1442,14 +1491,23 @@ class SnsExportManager:
                 payload = archive.read(info)
                 managed = {target_path}
                 if export_format == "html":
+                    companion = Path(target_path).with_suffix(".json").name
+                    if source_path.endswith(".json"):
+                        continue
+                    if companion in safe_infos:
+                        managed.add(companion)
                     try:
                         document = payload.decode("utf-8")
                     except UnicodeDecodeError:
                         document = ""
-                    for match in re.finditer(r'(?:src|href)=["\']([^"\']+)["\']', document, flags=re.I):
+                    for match in re.finditer(r'\s(?:src|href|poster)=["\']([^"\']+)["\']', document, flags=re.I):
                         reference = html.unescape(str(match.group(1) or "")).split("#", 1)[0].split("?", 1)[0]
                         reference = reference.replace("\\", "/").lstrip("./")
-                        if reference in safe_infos:
+                        if reference in safe_infos or (
+                            reference.startswith("media/")
+                            and reference in old_files
+                            and reference not in missing_paths
+                        ):
                             managed.add(reference)
                 user_state = state.get("users", {}).get(username)
                 if isinstance(user_state, dict):
@@ -1483,6 +1541,8 @@ class SnsExportManager:
                     target_path = desired_user_paths.get(username, "")
                     if not target_path:
                         continue
+                    if export_format == "html" and source_path.endswith(".json"):
+                        target_path = Path(target_path).with_suffix(".json").name
                     if username not in effective_changed_users:
                         continue
                 else:
@@ -1528,9 +1588,10 @@ class SnsExportManager:
                 f"missing:{job.progress.media_missing}",
             })
         old_managed = set(old_files)
-        stale = sorted(path for path in old_managed - set(current_files) if path)
+        stale = sorted(path for path in old_managed - set(current_files) if path and not (export_format == "html" and path.endswith(".json")))
+        baseline_name = _sns_baseline_name(export_format)
         state_bytes = json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8")
-        state_path = staging_dir / _SNS_INCREMENTAL_STATE_NAME
+        state_path = staging_dir / baseline_name
         state_path.write_bytes(state_bytes)
         state_file_id = uuid.uuid4().hex
         job.staged_files[state_file_id] = state_path
@@ -1548,7 +1609,7 @@ class SnsExportManager:
             "stale": stale,
             "state": {
                 "fileId": state_file_id,
-                "path": _SNS_INCREMENTAL_STATE_NAME,
+                "path": baseline_name,
                 "size": len(state_bytes),
                 "sha256": hashlib.sha256(state_bytes).hexdigest(),
             },
@@ -1578,8 +1639,8 @@ class SnsExportManager:
                 continue
             destination.unlink(missing_ok=True)
 
-        baseline_destination = target_root / _SNS_INCREMENTAL_STATE_NAME
-        baseline_temp = target_root / f".{_SNS_INCREMENTAL_STATE_NAME}.{job.export_id}.tmp"
+        baseline_destination = target_root / baseline_name
+        baseline_temp = target_root / f".{baseline_name}.{job.export_id}.tmp"
         shutil.copyfile(state_path, baseline_temp)
         os.replace(baseline_temp, baseline_destination)
         job.folder_path = target_root
@@ -1603,11 +1664,8 @@ class SnsExportManager:
         baseline: Optional[dict[str, Any]] = None,
         missing_files: Optional[list[str]] = None,
         reset_baseline: bool = False,
-        encrypt: bool = False,
-        content_key: bytearray | None = None,
+        retry_media: bool = False,
     ) -> ExportJob:
-        if bool(encrypt) != (content_key is not None):
-            raise ValueError("encrypted SNS export requires one validated content key")
         account_dir = _resolve_account_dir(account)
         export_id = uuid.uuid4().hex[:12]
 
@@ -1631,9 +1689,8 @@ class SnsExportManager:
                     if str(value or "").strip()
                 ],
                 "resetBaseline": bool(reset_baseline),
-                "encrypted": bool(encrypt),
+                "retryMedia": bool(retry_media),
             },
-            content_key=content_key,
         )
 
         with self._lock:
@@ -1684,8 +1741,6 @@ class SnsExportManager:
                     pass
             self.commit_staged_files(job.export_id)
         finally:
-            erase_export_content_key(job.content_key)
-            job.content_key = None
             if outcome is not None:
                 record_product_event(outcome)
 
@@ -1758,8 +1813,6 @@ class SnsExportManager:
 
         use_cache = bool(opts.get("useCache"))
         output_mode: ExportOutputMode = "folder" if str(opts.get("outputMode") or "zip") == "folder" else "zip"
-        if output_mode == "folder" and job.content_key is not None:
-            raise ValueError("增量目录模式不支持整包加密，请改用 ZIP 模式。")
         requested_folder_name = str(opts.get("folderName") or "").strip()
         supplied_baseline = opts.get("baseline") if isinstance(opts.get("baseline"), dict) else {}
         supplied_missing_files = [
@@ -1768,6 +1821,8 @@ class SnsExportManager:
             if str(value or "").strip()
         ]
         reset_baseline = bool(opts.get("resetBaseline"))
+        retry_media = bool(opts.get("retryMedia"))
+        media_concurrency = _SNS_EXPORT_MEDIA_RETRY_CONCURRENCY if retry_media else _SNS_EXPORT_DOWNLOAD_CONCURRENCY
         desktop_folder_output = output_mode == "folder" and bool(str(opts.get("outputDir") or "").strip())
         exports_root = _resolve_export_output_dir(account_dir, opts.get("outputDir"))
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -1842,6 +1897,15 @@ class SnsExportManager:
         avatar_payloads: dict[str, tuple[bytes, str]] = {}
         prefetched_media: dict[str, Any] = {}
         prefetch_attempted: set[str] = set()
+        reusable_media: dict[str, str] = {}
+        pending_media: set[str] = set()
+        archived_post_ids: set[str] = set()
+        reuse_post_media_only = False
+
+        def mark_media_missing(task_id: str) -> None:
+            pending_media.add(task_id)
+            with self._lock:
+                job.progress.media_missing += 1
 
         wxid_dir = _resolve_account_wxid_dir(account_dir)
 
@@ -2075,6 +2139,7 @@ class SnsExportManager:
             media: dict[str, Any],
             idx: int,
             prefer_thumb: bool = False,
+            is_comment_image: bool = False,
         ) -> str:
             m = media if isinstance(media, dict) else {}
             raw_url, key, token, source_is_original = _sns_image_source(m, prefer_thumb=prefer_thumb)
@@ -2096,13 +2161,12 @@ class SnsExportManager:
 
             post_id = str(post.get("id") or post.get("tid") or "").strip()
             media_id = str(m.get("id") or "").strip()
-            kind = "url" if source_is_original else "thumb"
-            if post_id and media_id:
-                ident = f"snsimg|{kind}|{post_id}|{media_id}"
-            else:
-                ident = f"snsimg|{kind}|{fixed or raw_url}|{key}"
-            cache_key = hashlib.md5(ident.encode("utf-8", errors="ignore")).hexdigest()
+            cache_key = _sns_export_image_key(post_id, media_id, source_is_original, fixed or raw_url, key)
 
+            if cache_key in reusable_media:
+                return reusable_media[cache_key]
+            if reuse_post_media_only and not is_comment_image:
+                return ""
             if cache_key in media_written:
                 return media_written[cache_key]
 
@@ -2164,16 +2228,19 @@ class SnsExportManager:
                 if payload or not fixed or task_id in prefetch_attempted:
                     return
                 should_cancel()
-                res = run_async(
-                    _try_fetch_and_decrypt_sns_image_remote(
-                        account_dir=account_dir,
-                        url=fixed,
-                        key=str(key or ""),
-                        token=str(token or ""),
-                        use_cache=use_cache,
-                        force_original=source_is_original,
+                try:
+                    res = run_async(
+                        _try_fetch_and_decrypt_sns_image_remote(
+                            account_dir=account_dir,
+                            url=fixed,
+                            key=str(key or ""),
+                            token=str(token or ""),
+                            use_cache=use_cache,
+                            force_original=source_is_original,
+                        )
                     )
-                )
+                except Exception:
+                    return
                 if res is not None and _sns_cached_image_meets_task_size(res, task):
                     payload = bytes(res.payload or b"")
                     mt = str(res.media_type or "")
@@ -2223,15 +2290,13 @@ class SnsExportManager:
                     mt = ""
 
             if not payload:
-                with self._lock:
-                    job.progress.media_missing += 1
+                mark_media_missing(task_id)
                 media_written[cache_key] = ""
                 return ""
 
             arc = _write_image_payload(zf=zf, payload=payload, media_type=mt, cache_key=cache_key, subdir="images")
             if not arc:
-                with self._lock:
-                    job.progress.media_missing += 1
+                mark_media_missing(task_id)
                 media_written[cache_key] = ""
                 return ""
 
@@ -2251,9 +2316,12 @@ class SnsExportManager:
             if not fixed:
                 return ""
 
-            ident = f"snsvid|{str(post_id or '').strip()}|{str(media_id or '').strip()}|{fixed}|{key}"
-            cache_key = hashlib.md5(ident.encode("utf-8", errors="ignore")).hexdigest()
+            cache_key = _sns_export_video_key(post_id, media_id, fixed, key)
 
+            if cache_key in reusable_media:
+                return reusable_media[cache_key]
+            if reuse_post_media_only:
+                return ""
             if cache_key in media_written:
                 return media_written[cache_key]
 
@@ -2284,18 +2352,20 @@ class SnsExportManager:
             path = Path(str(prefetched_path)) if isinstance(prefetched_path, (str, Path)) else None
             if path is None and task_id not in prefetch_attempted:
                 should_cancel()
-                path = run_async(
-                    _materialize_sns_remote_video(
-                        account_dir=account_dir,
-                        url=fixed,
-                        key=str(key or ""),
-                        token=str(token or ""),
-                        use_cache=use_cache,
+                try:
+                    path = run_async(
+                        _materialize_sns_remote_video(
+                            account_dir=account_dir,
+                            url=fixed,
+                            key=str(key or ""),
+                            token=str(token or ""),
+                            use_cache=use_cache,
+                        )
                     )
-                )
+                except Exception:
+                    path = None
             if path is None:
-                with self._lock:
-                    job.progress.media_missing += 1
+                mark_media_missing(task_id)
                 media_written[cache_key] = ""
                 return ""
 
@@ -2307,8 +2377,7 @@ class SnsExportManager:
                     with self._lock:
                         job.progress.media_copied += 1
                 except Exception:
-                    with self._lock:
-                        job.progress.media_missing += 1
+                    mark_media_missing(task_id)
                     media_written[cache_key] = ""
                     return ""
 
@@ -2624,6 +2693,10 @@ class SnsExportManager:
                     return ""
                 ident = f"extimg|{kind}|{u0}"
                 ck = hashlib.md5(ident.encode("utf-8", errors="ignore")).hexdigest()
+                if ck in reusable_media:
+                    return reusable_media[ck]
+                if reuse_post_media_only:
+                    return ""
                 if ck in media_written:
                     return media_written[ck]
                 try:
@@ -2635,9 +2708,12 @@ class SnsExportManager:
                 except Exception:
                     payload, mt = b"", ""
                 if not payload:
+                    mark_media_missing(f"external|{ck}")
                     media_written[ck] = ""
                     return ""
                 arc0 = _write_image_payload(zf=zf, payload=payload, media_type=mt, cache_key=ck, subdir="images")
+                if not arc0:
+                    mark_media_missing(f"external|{ck}")
                 media_written[ck] = arc0
                 return arc0
 
@@ -2686,7 +2762,10 @@ class SnsExportManager:
                 thumb_arc = export_image_to_zip(zf=zf, post=post, media=m0, idx=0, prefer_thumb=True) if m0 else ""
 
                 # Best-effort: extract thumb from mp.weixin.qq.com HTML when SNS media is missing.
-                if (not thumb_arc) and content_url.lower().startswith("http"):
+                if not thumb_arc and content_url.lower().startswith("http"):
+                    ck = hashlib.md5(f"articlethumb|{content_url}".encode("utf-8", errors="ignore")).hexdigest()
+                    thumb_arc = reusable_media.get(ck, "")
+                if (not thumb_arc) and not reuse_post_media_only and content_url.lower().startswith("http"):
                     try:
                         from .routers.sns import proxy_article_thumb  # pylint: disable=import-outside-toplevel
 
@@ -2694,7 +2773,6 @@ class SnsExportManager:
                         resp = run_async(proxy_article_thumb(url=content_url))
                         payload, mt = _response_bytes(resp)
                         if payload:
-                            ck = hashlib.md5(f"articlethumb|{content_url}".encode("utf-8", errors="ignore")).hexdigest()
                             if ck in media_written:
                                 thumb_arc = media_written[ck]
                             else:
@@ -2849,6 +2927,7 @@ class SnsExportManager:
                                     media=image,
                                     idx=image_index,
                                     prefer_thumb=False,
+                                    is_comment_image=True,
                                 )
                                 if not image_arc:
                                     continue
@@ -2921,21 +3000,13 @@ class SnsExportManager:
             return "".join(out)
 
         try:
-            with zipfile.ZipFile(str(tmp_zip), mode="w", compression=zipfile.ZIP_DEFLATED) as raw_zf:
-                zf = IntegrityZipWriter(raw_zf)
-                html_assets: Optional[dict[str, str]] = None
+            with zipfile.ZipFile(str(tmp_zip), mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+                stylesheet = ""
                 if export_format == "html":
-                    css_payload = export_css("sns")
-                    if output_mode == "folder":
-                        html_assets = {"cssPath": "assets/sns.css", "cssPayload": css_payload}
-                        zf.writestr(html_assets["cssPath"], html_assets["cssPayload"])
-                        written.add(html_assets["cssPath"])
-                    else:
-                        html_assets = prepare_html_zip_assets(job.export_id, css_payload)
-                        zf.writestr(html_assets["cssPath"], html_assets["cssPayload"])
-                        zf.writestr(html_assets["jsPath"], html_assets["jsPayload"])
-                        written.add(html_assets["cssPath"])
-                        written.add(html_assets["jsPath"])
+                    css_path = "assets/sns.css"
+                    zf.writestr(css_path, export_css("sns"))
+                    written.add(css_path)
+                    stylesheet = f'<link rel="stylesheet" href="{css_path}" />\n'
 
                     repo_root = Path(__file__).resolve().parents[2]
                     wxemoji_src: Optional[Path] = None
@@ -2970,20 +3041,14 @@ class SnsExportManager:
                     )
                     if desktop_folder_output:
                         nested_target_root = (exports_root / incremental_folder_name).resolve()
-                        direct_baseline_path = exports_root / _SNS_INCREMENTAL_STATE_NAME
+                        direct_baseline_path = exports_root / _sns_baseline_name(export_format)
                         # 允许用户直接选中已有的导出根目录；此前会再套一层同名目录，
                         # 既读不到原基线，也无法补回用户手动删除的媒体文件。
-                        direct_baseline: dict[str, Any] = {}
-                        if direct_baseline_path.exists() and direct_baseline_path.is_file():
-                            try:
-                                loaded_direct = json.loads(direct_baseline_path.read_text(encoding="utf-8"))
-                                direct_baseline = loaded_direct if isinstance(loaded_direct, dict) else {}
-                            except Exception:
-                                direct_baseline = {}
+                        direct_baseline = _read_sns_baseline(exports_root, export_format)
                         direct_matches = bool(
                             exports_root.name == incremental_folder_name
                             or (
-                                direct_baseline_path.is_file()
+                                direct_baseline
                                 and (
                                     str(direct_baseline.get("account") or "") == account_dir.name
                                     and str(direct_baseline.get("format") or "") == export_format
@@ -2995,16 +3060,8 @@ class SnsExportManager:
                             incremental_desktop_target_root = exports_root.resolve()
                         else:
                             incremental_desktop_target_root = nested_target_root
-                        disk_baseline_path = incremental_desktop_target_root / _SNS_INCREMENTAL_STATE_NAME
-                        if not reset_baseline and disk_baseline_path.exists() and disk_baseline_path.is_file():
-                            try:
-                                disk_baseline = (
-                                    direct_baseline
-                                    if disk_baseline_path == direct_baseline_path and direct_baseline
-                                    else json.loads(disk_baseline_path.read_text(encoding="utf-8"))
-                                )
-                            except Exception:
-                                disk_baseline = {"invalid": True}
+                        disk_baseline = _read_sns_baseline(incremental_desktop_target_root, export_format)
+                        if not reset_baseline and disk_baseline:
                             (
                                 incremental_state,
                                 incremental_old_state,
@@ -3022,6 +3079,19 @@ class SnsExportManager:
                             )
                     if baseline_warning:
                         job.warning = " ".join(part for part in [job.warning, baseline_warning] if part)
+                    if retry_media:
+                        if not incremental_old_state:
+                            raise ValueError("请先选择已有 HTML 导出的目录。")
+                        previous_users = incremental_old_state["users"]
+                        for username, previous in previous_users.items():
+                            current = incremental_state["users"].get(username, {})
+                            if set(previous.get("posts") or {}) - set(current.get("posts") or {}):
+                                raise ValueError("当前快照缺少已归档动态，请先核对联系人和朋友圈数据。")
+                        incremental_changed_users.update(incremental_state["users"])
+                    else:
+                        for username, previous in (incremental_old_state.get("users") or {}).items():
+                            current = incremental_state["users"].get(username, {})
+                            archived_post_ids.update(set(previous.get("posts") or {}) & set(current.get("posts") or {}))
                     if desktop_folder_output and incremental_old_state:
                         desktop_root = (
                             incremental_desktop_target_root
@@ -3040,6 +3110,22 @@ class SnsExportManager:
                                 if desktop_root not in candidate.parents or not candidate.is_file():
                                     incremental_changed_users.add(str(username))
                                     break
+
+                    unavailable = set(supplied_missing_files)
+                    for relative, metadata in (incremental_old_state.get("files") or {}).items():
+                        match = re.fullmatch(r"media/(?:images|videos)/([0-9a-f]{32})\.[a-z0-9]+", relative)
+                        if not match or relative in unavailable:
+                            continue
+                        if desktop_folder_output:
+                            candidate = (desktop_root / relative).resolve()
+                            if (
+                                desktop_root not in candidate.parents
+                                or not candidate.is_file()
+                                or not isinstance(metadata, dict)
+                                or candidate.stat().st_size != metadata.get("size")
+                            ):
+                                continue
+                        reusable_media[match.group(1)] = relative
                 set_phase("comparing")
 
                 total_posts_est = 0
@@ -3101,11 +3187,9 @@ class SnsExportManager:
                             "cover": cover_data,
                         }
                     )
-                    needs_media_retry = bool(incremental_old_state.get("pendingMedia")) if output_mode == "folder" else False
                     if export_format == "html" and (
                         output_mode == "zip"
                         or uname in incremental_changed_users
-                        or needs_media_retry
                     ):
                         prefetch_posts.extend(posts_all)
                         if isinstance(cover_data, dict) and cover_data:
@@ -3116,7 +3200,7 @@ class SnsExportManager:
 
                 render_prepared_users = (
                     prepared_users
-                    if output_mode == "zip" or bool(incremental_old_state.get("pendingMedia"))
+                    if output_mode == "zip"
                     else [
                         item for item in prepared_users
                         if str(item.get("username") or "") in incremental_changed_users
@@ -3155,6 +3239,8 @@ class SnsExportManager:
                         wxid_dir=wxid_dir,
                         posts=prefetch_posts,
                         use_cache=use_cache,
+                        reusable_media=reusable_media,
+                        archived_post_ids=archived_post_ids,
                     )
                     prefetch_attempted = {_sns_remote_media_task_id(task) for task in media_tasks}
                     with self._lock:
@@ -3171,7 +3257,7 @@ class SnsExportManager:
                                 account_dir=account_dir,
                                 tasks=media_tasks,
                                 use_cache=use_cache,
-                                concurrency=_SNS_EXPORT_DOWNLOAD_CONCURRENCY,
+                                concurrency=media_concurrency,
                                 client=remote_client,
                                 should_cancel=should_cancel,
                                 on_progress=update_media_prepare,
@@ -3184,8 +3270,6 @@ class SnsExportManager:
 
                     prefetch_result = run_async(prepare_media_and_avatars())
                     prefetched_media = prefetch_result.results
-                    if output_mode == "folder":
-                        incremental_state["pendingMedia"] = sorted(set(prefetch_result.missing))
                     logger.info(
                         "sns media prefetch: export=%s users=%d total=%d cached=%d downloaded=%d failed=%d elapsed=%.2fs concurrency=%d",
                         job.export_id,
@@ -3195,7 +3279,7 @@ class SnsExportManager:
                         prefetch_result.succeeded,
                         prefetch_result.failed,
                         prefetch_result.elapsed_seconds,
-                        _SNS_EXPORT_DOWNLOAD_CONCURRENCY,
+                        media_concurrency,
                     )
                 set_phase("writing")
                 for i, prepared in enumerate(render_prepared_users):
@@ -3220,6 +3304,7 @@ class SnsExportManager:
                         post_parts: list[str] = []
                         for p in posts_all:
                             should_cancel()
+                            reuse_post_media_only = str(p.get("id") or p.get("tid") or "").strip() in archived_post_ids
                             post_parts.append(render_post_html(zf=zf, post=p))
                             with self._lock:
                                 job.progress.posts_exported += 1
@@ -3232,6 +3317,7 @@ class SnsExportManager:
                             if scope == "all" and output_mode == "zip"
                             else ""
                         )
+                        reuse_post_media_only = False
                         cover_html = render_cover_header_html(zf=zf, username=uname, display_name=display, cover_data=cover_data)
                         page_html = "\n".join(
                             [
@@ -3255,13 +3341,29 @@ class SnsExportManager:
                                 "",
                             ]
                         )
-                        if output_mode == "folder":
-                            stylesheet = f'<link rel="stylesheet" href="{_esc_attr((html_assets or {}).get("cssPath") or "assets/sns.css")}" />'
-                            page_html = page_html.replace("</head>", stylesheet + "\n</head>", 1)
-                        else:
-                            page_html = protect_html_document_with_external_assets(page_html, html_assets or {})
+                        page_html = page_html.replace("</head>", stylesheet + "</head>", 1)
                         zf.writestr(output_name, page_html)
                         written.add(output_name)
+                        json_payload = {
+                            "exportedAt": exported_at,
+                            "exportId": job.export_id,
+                            "account": account_dir.name,
+                            "scope": scope,
+                            "format": "json",
+                            "username": uname,
+                            "displayName": display,
+                            "postCount": actual_post_count,
+                            "posts": [_build_post_json_record(post) for post in posts_all],
+                        }
+                        if isinstance(cover_data, dict) and cover_data:
+                            json_payload["cover"] = {
+                                key: _json_safe(value)
+                                for key, value in cover_data.items()
+                                if key != "_contentFingerprint"
+                            }
+                        json_name = str(Path(output_name).with_suffix(".json"))
+                        zf.writestr(json_name, json.dumps(json_payload, ensure_ascii=False, indent=2))
+                        written.add(json_name)
                     elif export_format == "json":
                         exported_posts: list[dict[str, Any]] = []
                         for p in posts_all:
@@ -3426,7 +3528,7 @@ class SnsExportManager:
                                 "",
                             ]
                         )
-                        index_html = protect_html_document_with_external_assets(index_html, html_assets or {})
+                        index_html = index_html.replace("</head>", stylesheet + "</head>", 1)
                         zf.writestr("index.html", index_html)
                         written.add("index.html")
                     else:
@@ -3438,9 +3540,27 @@ class SnsExportManager:
                                 f'<meta http-equiv="refresh" content="0; url={_esc_attr(only_page)}" />'
                                 "</head><body></body></html>"
                             )
-                            index_html = protect_html_document_with_external_assets(index_html, html_assets or {})
                             zf.writestr("index.html", index_html)
                             written.add("index.html")
+                    zf.writestr(
+                        "index.json",
+                        json.dumps(
+                            {
+                                "exportedAt": exported_at,
+                                "exportId": job.export_id,
+                                "account": account_dir.name,
+                                "scope": scope,
+                                "format": "json",
+                                "users": [
+                                    {**item, "entry": str(Path(item["entry"]).with_suffix(".json"))}
+                                    for item in user_outputs
+                                ],
+                            },
+                            ensure_ascii=False,
+                            indent=2,
+                        ),
+                    )
+                    written.add("index.json")
                 elif output_mode == "zip" and export_format == "json":
                     zf.writestr(
                         "index.json",
@@ -3530,10 +3650,6 @@ class SnsExportManager:
                     zf.writestr("export_report.json", json.dumps(report, ensure_ascii=False, indent=2))
                 except Exception:
                     pass
-                if export_format == "html" and output_mode == "zip":
-                    write_active_html_zip_integrity(zf, job.export_id, html_assets or {})
-                elif export_format != "html" and output_mode == "zip":
-                    write_zip_integrity_sidecars(zf, job.export_id)
         finally:
             try:
                 if avatar_conn is not None:
@@ -3550,26 +3666,16 @@ class SnsExportManager:
             except Exception:
                 pass
 
-        if job.content_key is not None:
-            final_out = final_zip.with_name(final_zip.name + ".wec")
-            if final_out.exists():
-                final_out = final_out.with_name(
-                    f"{final_zip.stem}_{job.export_id}{final_zip.suffix}.wec"
-                )
-            encrypt_export_file_and_remove_source(
-                tmp_zip,
-                final_out,
-                export_id=job.export_id,
-                content_key=job.content_key,
-            )
-        else:
-            try:
-                os.replace(str(tmp_zip), str(final_zip))
-                final_out = final_zip
-            except Exception:
-                final_out = tmp_zip
+        try:
+            os.replace(str(tmp_zip), str(final_zip))
+            final_out = final_zip
+        except Exception:
+            final_out = tmp_zip
 
         if output_mode == "folder":
+            if not retry_media:
+                pending_media.update(incremental_old_state.get("pendingMedia") or [])
+            incremental_state["pendingMedia"] = sorted(pending_media)
             try:
                 folder_result = self._materialize_folder_export(
                     job=job,

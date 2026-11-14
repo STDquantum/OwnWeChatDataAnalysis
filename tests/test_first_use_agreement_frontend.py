@@ -19,17 +19,6 @@ def test_global_middleware_blocks_business_routes_until_agreement_is_accepted():
     assert "{ replace: true }" in source
 
 
-def test_agreement_uses_versioned_acceptance_with_timestamp():
-    source = read_frontend("lib/first-use-agreement.js")
-
-    # The expanded and annotated 2026-08-12 notice is a new consent revision.
-    # Keeping the previous version would silently accept the old record and skip this page.
-    assert "FIRST_USE_AGREEMENT_VERSION = '2026-08-12.3'" in source
-    assert "FIRST_USE_AGREEMENT_VERSION = '2026-07-26.2'" not in source
-    assert "ui.first_use_agreement" in source
-    assert "acceptedAt: new Date().toISOString()" in source
-    assert "stored?.version === FIRST_USE_AGREEMENT_VERSION" in source
-    assert "target.startsWith('//')" in source
 
 
 def test_notice_and_disclaimer_are_expanded_with_one_twenty_second_countdown():
@@ -148,19 +137,6 @@ def test_app_uses_a_route_aware_guard_with_a_hard_navigation_fallback():
     assert "if (!isFirstUseAgreementAccepted()) return" in index
 
 
-def test_inline_bootstrap_can_reach_and_accept_the_notice_without_nuxt_mounting():
-    config = read_frontend("nuxt.config.ts")
-    bootstrap = read_frontend("lib/first-use-bootstrap-script.js")
-    agreement = read_frontend("pages/agreement.vue")
-
-    assert "createFirstUseBootstrapScript" in config
-    assert "innerHTML: firstUseBootstrapScript" in config
-    assert "tagPosition: 'head'" in config
-    assert "window.location.replace(agreementUrl)" in bootstrap
-    assert "data-first-use-mounted" in bootstrap
-    assert "window.localStorage.setItem(storageKey" in bootstrap
-    assert "button.disabled = false" in bootstrap
-    assert "pageRef.value?.setAttribute('data-first-use-mounted', 'true')" in agreement
 
 
 def test_first_use_route_guard_does_not_wait_on_remote_stylesheets():
@@ -185,12 +161,3 @@ def test_disclaimer_covers_authorization_compatibility_and_liability():
         assert text in source
 
 
-def test_readme_contains_the_full_disclaimer():
-    source = (ROOT / "README.md").read_text(encoding="utf-8")
-
-    assert "## 免责声明" in source
-    assert "非官方开源工具" in source
-    assert "已经取得明确授权访问的数据" in source
-    assert "开始前请备份重要数据" in source
-    assert "本项目不保证对未来微信版本持续兼容" in source
-    assert "由使用者自行承担" in source

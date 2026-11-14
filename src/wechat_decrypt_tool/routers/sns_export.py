@@ -5,10 +5,9 @@ from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field
 
 from ..path_fix import PathFixRoute
-from ..native_core_export import decode_export_content_key, erase_export_content_key
 from ..sns_export_service import SNS_EXPORT_MANAGER
 
 router = APIRouter(route_class=PathFixRoute)
@@ -34,30 +33,20 @@ class SnsExportCreateRequest(BaseModel):
         description="浏览器目录批量核对后发现缺失或大小不一致的受管理文件",
     )
     reset_baseline: bool = Field(False, description="是否忽略旧基线并完整重建")
-    encrypt: bool = Field(False, description="是否使用 WEC1 加密最终导出文件")
-    content_key_base64: Optional[SecretStr] = Field(
-        None,
-        description="WEC1 的 32 字节 Base64 内容密钥；仅 encrypt=true 时使用",
-    )
+    retry_media: bool = Field(False, description="在已有 HTML 导出目录中补齐未导出的媒体")
 
 
 @router.post("/api/sns/exports", summary="创建朋友圈导出任务（全量 ZIP 或增量目录）")
 async def create_sns_export(req: SnsExportCreateRequest):
+    if req.retry_media and (req.format != "html" or req.output_mode != "folder" or req.reset_baseline):
+        raise HTTPException(status_code=400, detail="重试缺失媒体需要已有 HTML 增量导出目录。")
     if req.baseline is not None:
         baseline_size = len(json.dumps(req.baseline, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         if baseline_size > 128 * 1024 * 1024:
             raise HTTPException(status_code=413, detail="Incremental baseline is too large.")
     if len(req.missing_files) > 100_000:
         raise HTTPException(status_code=413, detail="Too many missing incremental files.")
-    try:
-        content_key = decode_export_content_key(
-            req.content_key_base64.get_secret_value() if req.content_key_base64 else None,
-            enabled=bool(req.encrypt),
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    try:
-        job = SNS_EXPORT_MANAGER.create_job(
+    job = SNS_EXPORT_MANAGER.create_job(
             account=req.account,
             scope=req.scope,
             usernames=req.usernames,
@@ -70,12 +59,8 @@ async def create_sns_export(req: SnsExportCreateRequest):
             baseline=req.baseline,
             missing_files=req.missing_files,
             reset_baseline=bool(req.reset_baseline),
-            encrypt=bool(req.encrypt),
-            content_key=content_key,
+            retry_media=bool(req.retry_media),
         )
-    except Exception:
-        erase_export_content_key(content_key)
-        raise
     return {"status": "success", "job": job.to_public_dict()}
 
 
@@ -103,7 +88,7 @@ async def download_sns_export(export_id: str):
         raise HTTPException(status_code=409, detail="Export not ready.")
     return FileResponse(
         str(job.zip_path),
-        media_type="application/octet-stream" if job.zip_path.suffix.lower() == ".wec" else "application/zip",
+        media_type="application/zip",
         filename=job.zip_path.name,
     )
 

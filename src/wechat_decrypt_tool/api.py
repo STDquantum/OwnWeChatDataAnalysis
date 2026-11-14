@@ -281,10 +281,11 @@ async def _startup_native_core() -> None:
 
 @app.on_event("startup")
 async def _startup_background_jobs() -> None:
-    try:
-        WCDB_REALTIME.start_background_prime()
-    except Exception:
-        logger.exception("Failed to start native-core account preparation")
+    if os.environ.get("WCE_FREE_BACKEND") != "1":
+        try:
+            WCDB_REALTIME.start_background_prime()
+        except Exception:
+            logger.exception("Failed to start native-core account preparation")
     try:
         CHAT_REALTIME_AUTOSYNC.start()
     except Exception:
@@ -347,10 +348,8 @@ async def _shutdown_wcdb_realtime() -> None:
 if __name__ == "__main__":
     import uvicorn
 
-    from .native_core_client import configure_native_core_entrypoint
     from .runtime_settings import default_backend_host, read_effective_backend_port
 
-    configure_native_core_entrypoint()
     host = os.environ.get("WECHAT_TOOL_HOST", default_backend_host())
     port, _ = read_effective_backend_port(default=10392)
     uvicorn.run(app, host=host, port=port, log_config=None)

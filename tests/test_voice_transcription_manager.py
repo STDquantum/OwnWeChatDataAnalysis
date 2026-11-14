@@ -27,14 +27,12 @@ from wechat_decrypt_tool.voice_transcription import (  # noqa: E402
     VoiceModelDownloadManager,
     VoiceTranscriptionService,
     _download_voice_model_snapshot,
-    _list_realtime_native_voice_transcripts,
     acquire_voice_model_activity,
     delete_voice_model,
     get_legacy_voice_model_storage_root,
     get_voice_model_catalog,
     get_voice_model_storage_root,
     inspect_model_readiness,
-    list_native_voice_transcripts,
     list_voice_server_ids,
     release_voice_model_activity,
     resolve_voice_transcription_batch_concurrency,
@@ -219,7 +217,7 @@ class TestVoiceBatchManager(unittest.TestCase):
             "account": "wxid_finished",
             "deletedRows": 2,
             "deletedMessages": 1,
-            "nativeDeleted": 0,
+
         }
         with patch(
             "wechat_decrypt_tool.voice_transcription.delete_voice_transcript_cache",
@@ -268,7 +266,7 @@ class TestVoiceBatchManager(unittest.TestCase):
             "deletedMessages": 2,
             "accountsScanned": 2,
             "accountsChanged": 2,
-            "nativeDeleted": 0,
+
         }
         with patch(
             "wechat_decrypt_tool.voice_transcription._delete_all_voice_transcript_caches_with_accounts",
@@ -297,7 +295,7 @@ class TestVoiceBatchManager(unittest.TestCase):
             "deletedMessages": 1,
             "accountsScanned": 2,
             "accountsChanged": 1,
-            "nativeDeleted": 0,
+
             "failures": [{"account": "wxid_failed", "code": "cache_delete_failed"}],
         }
         with patch(
@@ -358,9 +356,6 @@ class TestVoiceBatchManager(unittest.TestCase):
             "wechat_decrypt_tool.voice_transcription.list_voice_server_ids",
             return_value=[1, 2, 3],
         ), patch(
-            "wechat_decrypt_tool.voice_transcription.list_native_voice_transcripts",
-            return_value={},
-        ), patch(
             "wechat_decrypt_tool.voice_transcription.capture_voice_transcript_cache_generation",
             return_value=77,
         ):
@@ -384,9 +379,6 @@ class TestVoiceBatchManager(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch(
             "wechat_decrypt_tool.voice_transcription.list_voice_server_ids",
             return_value=[],
-        ), patch(
-            "wechat_decrypt_tool.voice_transcription.list_native_voice_transcripts",
-            return_value={},
         ):
             job = manager.start(account="wxid_empty", account_dir=Path(tmp), concurrency=99)
             deadline = time.time() + 2
@@ -430,9 +422,6 @@ class TestVoiceBatchManager(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch(
             "wechat_decrypt_tool.voice_transcription.list_voice_server_ids",
             return_value=[1, 2, 3],
-        ), patch(
-            "wechat_decrypt_tool.voice_transcription.list_native_voice_transcripts",
-            return_value={},
         ), patch(
             "wechat_decrypt_tool.voice_transcription.capture_voice_transcript_cache_generation",
             return_value=77,
@@ -483,9 +472,6 @@ class TestVoiceBatchManager(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch(
             "wechat_decrypt_tool.voice_transcription.list_voice_server_ids",
             return_value=list(range(1, 9)),
-        ), patch(
-            "wechat_decrypt_tool.voice_transcription.list_native_voice_transcripts",
-            return_value={},
         ):
             job = manager.start(account="wxid_cancel", account_dir=Path(tmp), concurrency=2)
             try:
@@ -527,9 +513,6 @@ class TestVoiceBatchManager(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch(
             "wechat_decrypt_tool.voice_transcription.list_voice_server_ids",
             return_value=[1],
-        ), patch(
-            "wechat_decrypt_tool.voice_transcription.list_native_voice_transcripts",
-            return_value={},
         ), patch(
             "wechat_decrypt_tool.voice_transcription._convert_silk_to_browser_audio",
             return_value=(b"RIFF-WAV", "wav", "audio/wav"),
@@ -602,7 +585,6 @@ class TestVoiceBatchManager(unittest.TestCase):
                 patch.object(module, "_VOICE_TRANSCRIPTION_SERVICE_LEASES", 0),
                 patch.object(module, "VoiceTranscriptionService", return_value=replacement),
                 patch("wechat_decrypt_tool.voice_transcription.list_voice_server_ids", return_value=[1]),
-                patch("wechat_decrypt_tool.voice_transcription.list_native_voice_transcripts", return_value={}),
             ):
                 manager = VoiceTranscriptionBatchManager()
                 job = manager.start(account="wxid_generation", account_dir=Path(tmp))
@@ -630,89 +612,7 @@ class TestVoiceBatchManager(unittest.TestCase):
 
         service.retire.assert_called_once_with()
 
-    def test_realtime_native_transcript_is_reused_in_direct_mode(self):
-        packed = bytes.fromhex(
-            "084310042A2508021221E8BF99E698AFE4B880E69DA1E59088E68890E6B58BE8AF95E8BDACE58699E38082"
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            storage = Path(tmp) / "raw"
-            message_dir = storage / "message"
-            message_dir.mkdir(parents=True)
-            (message_dir / "message_0.db").touch()
-            realtime = Mock(db_storage_dir=storage, handle=1, lock=threading.Lock())
 
-            def exec_query(_handle, *, kind, path, sql):
-                self.assertEqual(kind, "message")
-                self.assertTrue(str(path).endswith("message_0.db"))
-                if "sqlite_master" in sql:
-                    return [{"name": "Msg_demo"}]
-                return [
-                    {"server_id": 123, "packed_info_data": packed.hex()},
-                    {"server_id": 124, "packed_info_data": None},
-                ]
-
-            with (
-                patch(
-                    "wechat_decrypt_tool.wcdb_realtime.WCDB_REALTIME.ensure_connected",
-                    return_value=realtime,
-                ),
-                patch(
-                    "wechat_decrypt_tool.wcdb_realtime.exec_query",
-                    side_effect=exec_query,
-                ),
-            ):
-                voice_ids: set[int] = set()
-                result = _list_realtime_native_voice_transcripts(
-                    Path(tmp) / "account",
-                    voice_server_ids=voice_ids,
-                )
-
-        self.assertEqual(result, {123: "这是一条合成测试转写。"})
-        self.assertEqual(voice_ids, {123, 124})
-
-    def test_batch_counts_voice_message_without_audio_as_failed(self):
-        service = Mock(spec=VoiceTranscriptionService)
-        service.config = VoiceTranscriptionConfig(model="turbo")
-        service.transcribe_voice.side_effect = VoiceTranscriptionError("voice_not_found", "未找到语音数据。")
-        manager = VoiceTranscriptionBatchManager(service_getter=lambda: service)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            account_dir = Path(tmp)
-            conn = sqlite3.connect(str(account_dir / "message_0.db"))
-            try:
-                conn.execute(
-                    "CREATE TABLE Msg_synthetic (server_id INTEGER, local_type INTEGER, packed_info_data BLOB)"
-                )
-                conn.execute("INSERT INTO Msg_synthetic VALUES (321, 34, NULL)")
-                conn.commit()
-            finally:
-                conn.close()
-
-            with (
-                patch("wechat_decrypt_tool.voice_transcription._list_realtime_voice_server_ids", return_value=[]),
-                patch(
-                    "wechat_decrypt_tool.voice_transcription._list_realtime_native_voice_transcripts",
-                    return_value={},
-                ),
-            ):
-                job = manager.start(account="wxid_synthetic", account_dir=account_dir)
-                deadline = time.time() + 2
-                while time.time() < deadline:
-                    job = manager.get(job["jobId"])
-                    if job["status"] not in {"queued", "running"}:
-                        break
-                    time.sleep(0.01)
-
-        self.assertEqual(job["status"], "done")
-        self.assertEqual(job["total"], 1)
-        self.assertEqual(job["completed"], 1)
-        self.assertEqual(job["failed"], 1)
-        service.transcribe_voice.assert_called_once()
-        call = service.transcribe_voice.call_args.kwargs
-        self.assertEqual(call["account_dir"], account_dir)
-        self.assertEqual(call["server_id"], 321)
-        self.assertFalse(call["force"])
-        self.assertIsInstance(call["cancel_event"], threading.Event)
 
 
 class TestVoiceModelDeletion(unittest.TestCase):

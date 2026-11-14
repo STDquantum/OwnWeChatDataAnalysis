@@ -249,7 +249,7 @@ class TestVoiceTranscription(unittest.TestCase):
                 "account": "wxid_delete_fixture",
                 "deletedRows": 3,
                 "deletedMessages": 2,
-                "nativeDeleted": 0,
+
             },
         )
         self.assertEqual(small_lookup, {})
@@ -365,7 +365,7 @@ class TestVoiceTranscription(unittest.TestCase):
                 "deletedMessages": 3,
                 "accountsScanned": 3,
                 "accountsChanged": 2,
-                "nativeDeleted": 0,
+
             },
         )
         self.assertEqual(first_lookup, {})

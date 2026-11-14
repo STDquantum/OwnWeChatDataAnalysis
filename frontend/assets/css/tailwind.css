@@ -972,6 +972,10 @@
     filter: brightness(0.94);
   }
 
+  .chat-composer-send:active {
+    filter: brightness(0.82);
+  }
+
   /* 搜索侧边栏样式 */
   .search-sidebar {
     @apply w-[420px] h-full flex flex-col bg-white border-l border-gray-200 flex-shrink-0;

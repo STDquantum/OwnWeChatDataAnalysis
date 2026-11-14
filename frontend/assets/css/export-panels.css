@@ -1221,6 +1221,10 @@
   color: var(--export-warning-text);
 }
 
+.app-export-result--text-only {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .app-export-footer {
   display: flex;
   min-height: 66px;

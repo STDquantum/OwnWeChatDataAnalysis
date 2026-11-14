@@ -957,22 +957,6 @@
         定位引用消息
       </button>
       <button
-        v-if="contextMenu.message?.renderType === 'voice'
-          && !privacyMode
-          && nativeVoiceTranscriptionAvailable
-          && typeof transcribeVoice === 'function'
-          && !(contextMenu.message?.voiceTranscriptStatus === 'success'
-            && contextMenu.message?.voiceTranscriptModel === 'wechat-native')"
-        class="chat-context-menu__item block w-full text-left px-3 py-2"
-        type="button"
-        :disabled="contextMenu.message?.voiceTranscriptStatus === 'loading'"
-        :title="contextMenu.message?.voiceTranscriptStatus === 'error' ? '重试微信转文字' : '微信转文字'"
-        :class="contextMenu.message?.voiceTranscriptStatus === 'loading' ? 'opacity-50 cursor-not-allowed' : ''"
-        @click="onTranscribeVoiceClick"
-      >
-        微信转文字
-      </button>
-      <button
         v-if="canShowLocalVoiceContextAction(contextMenu.message)"
         class="chat-context-menu__item block w-full text-left px-3 py-2"
         type="button"
@@ -990,16 +974,6 @@
         打开文件夹
       </button>
 
-      <template v-if="isLikelyTextMessage(contextMenu.message)">
-        <div class="border-t border-gray-200"></div>
-        <button
-          class="chat-context-menu__item block w-full text-left px-3 py-2"
-          type="button"
-          @click="onEditMessageClick"
-        >
-          修改文字
-        </button>
-      </template>
     </div>
 
     <!-- 导出弹窗 -->
@@ -1081,18 +1055,6 @@ export default defineComponent({
 
     const previewImageScaleText = computed(() => `${Math.round(previewImageScale.value * 100)}%`)
 
-    const onTranscribeVoiceClick = () => {
-      const menuRef = props.state?.contextMenu
-      const menu = menuRef && typeof menuRef === 'object' && 'value' in menuRef ? menuRef.value : menuRef
-      const message = menu?.message
-      const transcribe = props.state?.transcribeVoice
-      if (!message || typeof transcribe !== 'function') return
-      const status = String(message?.voiceTranscriptStatus || '')
-      if (status === 'loading') return
-      if (typeof props.state?.closeContextMenu === 'function') props.state.closeContextMenu()
-      void transcribe(message)
-    }
-
     const canShowLocalVoiceContextAction = (message) => {
       if (!message || String(message?.renderType || '').trim() !== 'voice' || readMaybeRef(props.state?.privacyMode)) {
         return false
@@ -1136,7 +1098,6 @@ export default defineComponent({
       onPreviewImageWheel,
       rotatePreviewImageLeft,
       rotatePreviewImageRight,
-      onTranscribeVoiceClick,
       canShowLocalVoiceContextAction,
       onTranscribeVoiceLocallyClick,
     }

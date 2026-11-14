@@ -130,7 +130,6 @@ pro-shots/
 # Local account material, generated tests, and private investigation notes
 /tmp/
 /voice_models/
-/README-WCE_FREE.md
 *.db
 *.db-wal
 *.db-shm

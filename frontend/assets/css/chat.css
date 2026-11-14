@@ -355,10 +355,6 @@
   flex: none;
 }
 
-.wechat-voice-transcript__icon--wechat {
-  object-fit: contain;
-}
-
 .wechat-voice-transcript__status {
   display: inline-flex;
   align-items: center;
@@ -390,10 +386,6 @@
   flex: none;
   border-radius: 999px;
   background: currentColor;
-}
-
-.wechat-voice-transcript__source--wechat::before {
-  background: var(--text-secondary);
 }
 
 .wechat-voice-transcript__source--project::before {

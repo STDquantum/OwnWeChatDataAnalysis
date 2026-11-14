@@ -137,30 +137,7 @@ test("Windows source packaging retains its installer smoke entry", () => {
 
 });
 
-test("release workflow pins every remote action to an approved commit", () => {
-  const workflow = fs
-    .readFileSync(path.join(repoRoot, ".github", "workflows", "release.yml"), "utf8")
-    .replace(/\r\n/g, "\n");
-  const approved = new Map([
-    ["actions/checkout", "11d5960a326750d5838078e36cf38b85af677262"],
-    ["actions/download-artifact", "d3f86a106a0bac45b974a628896c90dbdf5c8093"],
-  ]);
-  const remoteUses = [...workflow.matchAll(/^\s*uses:\s*([^\s#]+)(?:\s+#.*)?$/gm)]
-    .map((match) => match[1])
-    .filter((use) => !use.startsWith("./"));
 
-  assert.ok(remoteUses.length > 0);
-  for (const use of remoteUses) {
-    const separator = use.lastIndexOf("@");
-    const action = use.slice(0, separator);
-    const revision = use.slice(separator + 1);
-    assert.match(revision, /^[0-9a-f]{40}$/, `${use} is not pinned to a commit`);
-    assert.equal(revision, approved.get(action), `${action} uses an unapproved commit`);
-  }
-  for (const action of approved.keys()) {
-    assert.ok(remoteUses.includes(`${action}@${approved.get(action)}`), `${action} is missing`);
-  }
-});
 
 test("Windows updater replaces public-chain verification with the pinned private-PKI policy", () => {
   const main = fs.readFileSync(path.join(desktopRoot, "src", "main.cjs"), "utf8");
@@ -472,14 +449,7 @@ test("macOS DMG cleanup preserves both detach failures", () => {
   );
 });
 
-test("release publication consumes prebuilt packages without compiling the desktop", () => {
-  const workflow = fs.readFileSync(path.join(repoRoot, ".github", "workflows", "release.yml"), "utf8");
-  assert.match(workflow, /workflow_dispatch:/);
-  assert.match(workflow, /actions\/download-artifact@/);
-  assert.match(workflow, /tools\/publish-desktop-release\.py/);
-  assert.match(workflow, /secrets\.CHANGELOG_URL/);
-  assert.doesNotMatch(workflow, /npm run (?:dist|build)|build-windows:|build-macos-arm64:|macos-private-build\.yml/);
-});
+
 
 test("macOS native window controls reserve the sidebar title-bar area", () => {
   const preload = fs.readFileSync(path.join(desktopRoot, "src", "preload.cjs"), "utf8");

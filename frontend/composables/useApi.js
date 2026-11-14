@@ -593,61 +593,6 @@ export const useApi = () => {
     })
   }
 
-  const getNativeVoiceTranscript = async (data = {}) => {
-    const query = new URLSearchParams()
-    if (data.account) query.set('account', String(data.account).trim())
-    query.set('server_id', String(data.server_id ?? '').trim())
-    if (data.username) query.set('username', String(data.username).trim())
-    const localId = String(data.local_id ?? '').trim()
-    const requestId = String(data.request_id ?? '').trim()
-    if (localId && localId !== '0') query.set('local_id', localId)
-    if (requestId) query.set('request_id', requestId)
-    return await request(
-      `/chat/media/voice/transcription/native?${query.toString()}`,
-      data.signal ? { signal: data.signal } : {}
-    )
-  }
-
-  const triggerNativeVoiceTranscription = async (data = {}) => {
-    const body = {
-      account: String(data.account ?? '').trim(),
-      username: String(data.username ?? '').trim()
-    }
-    const serverId = String(data.server_id ?? '').trim()
-    const localId = String(data.local_id ?? '').trim()
-    if (serverId && serverId !== '0') body.server_id = serverId
-    if (localId && localId !== '0') body.local_id = localId
-    return await request('/chat/media/voice/transcription/native/trigger', {
-      method: 'POST',
-      body
-    })
-  }
-
-  const getNativeVoiceTranscriptionStatus = async (data = {}) => {
-    const query = new URLSearchParams()
-    if (data.account) query.set('account', String(data.account).trim())
-    return await request(
-      `/chat/media/voice/transcription/native/status${query.toString() ? `?${query.toString()}` : ''}`
-    )
-  }
-
-  const lookupNativeVoiceTranscriptionCache = async (data = {}) => {
-    const items = Array.isArray(data.items)
-      ? data.items.map((item) => ({
-          server_id: String(item?.server_id ?? '').trim(),
-          local_id: String(item?.local_id ?? '').trim()
-        })).filter((item) => item.server_id && item.local_id)
-      : []
-    return await request('/chat/media/voice/transcription/native/cache_lookup', {
-      method: 'POST',
-      body: {
-        account: String(data.account ?? '').trim(),
-        username: String(data.username ?? '').trim(),
-        items
-      }
-    })
-  }
-
   // 批量读取语音转写缓存（仅恢复展示，不触发识别；serverIdStr 精确字符串数组）
   const lookupChatVoiceTranscriptionCache = async (data = {}) => {
     return await request('/chat/media/voice/transcription/cache_lookup', {
@@ -675,16 +620,11 @@ export const useApi = () => {
     if (typeof concurrency !== 'number' || !Number.isInteger(concurrency) || concurrency < 0) {
       throw new RangeError('并发线程数必须是非负整数（0 表示自动）')
     }
-    const engine = String(data.engine || 'local').trim().toLowerCase()
-    if (!['local', 'wechat-native'].includes(engine)) {
-      throw new RangeError('不支持的批量转写方式')
-    }
     const body = {
       account: data.account || null,
       force: !!data.force,
       concurrency
     }
-    if (engine !== 'local') body.engine = engine
     return await request('/chat/media/voice/transcription/batch', {
       method: 'POST',
       body
@@ -782,7 +722,8 @@ export const useApi = () => {
         folder_name: data.folder_name || null,
         baseline: data.baseline && typeof data.baseline === 'object' ? data.baseline : null,
         missing_files: Array.isArray(data.missing_files) ? data.missing_files : [],
-        reset_baseline: !!data.reset_baseline
+        reset_baseline: !!data.reset_baseline,
+        retry_media: !!data.retry_media
       }
     })
   }
@@ -1234,10 +1175,6 @@ export const useApi = () => {
     getVoiceTranscriptionModelDownload,
     deleteVoiceTranscriptionModel,
     transcribeChatVoice,
-    getNativeVoiceTranscript,
-    triggerNativeVoiceTranscription,
-    getNativeVoiceTranscriptionStatus,
-    lookupNativeVoiceTranscriptionCache,
     lookupChatVoiceTranscriptionCache,
     deleteAllVoiceTranscriptionCache,
     startVoiceTranscriptionBatch,

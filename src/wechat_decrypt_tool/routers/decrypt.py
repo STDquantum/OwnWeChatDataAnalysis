@@ -315,7 +315,7 @@ def _save_db_key_for_account(account: str, key: str, account_result: dict[str, A
     cache_root = source_db_storage_path
     if not cache_root and source_wxid_dir:
         cache_root = str(Path(source_wxid_dir) / "db_storage")
-    if cache_root:
+    if cache_root and os.environ.get("WCE_FREE_BACKEND") != "1":
         try:
             from ..native_core_realtime import prepare_account_raw_key_cache
 

@@ -130,7 +130,6 @@
           <div class="flex items-start justify-between gap-2">
             <div>
               <h3 id="voice-batch-title" class="voice-panel-heading">全部语音</h3>
-              <p class="voice-panel-muted mt-0.5">优先复用微信原生转写</p>
             </div>
             <div class="flex flex-wrap items-center justify-end gap-1">
               <span v-if="voiceBatchActualConcurrency" class="voice-status-badge is-concurrency">并发 {{ voiceBatchActualConcurrency }}</span>
@@ -183,7 +182,6 @@
             </div>
             <div class="mt-2 grid grid-cols-3 gap-1.5 text-center">
               <div class="voice-stat"><strong>{{ voiceBatchProject }}</strong><span>本项目转写</span></div>
-              <div class="voice-stat"><strong>{{ voiceBatchNative }}</strong><span>微信原生转写</span></div>
               <div class="voice-stat"><strong>{{ voiceBatchFailed }}</strong><span>失败</span></div>
             </div>
           </template>
@@ -206,15 +204,6 @@
             :disabled="voicePanelBusy || !voiceStatus.available"
             @click="onStartVoiceBatch('local')"
           >{{ voiceBatchStatus === 'done' && voiceBatchEngine === 'local' ? '再次扫描全部语音' : '本地批量转文字' }}</button>
-          <button
-            v-if="!voiceBatchActive"
-            type="button"
-            class="voice-native-batch-start mt-2 w-full rounded-md border px-3 py-1.5 text-xs font-medium transition-colors"
-            :disabled="voicePanelBusy || !voiceNativeAvailable"
-            :title="voiceNativeAvailable ? '逐条调用微信原生转写，任务会串行执行' : (voiceNativeReason || '微信原生转写当前不可用')"
-            @click="onStartVoiceBatch('wechat-native')"
-          >微信原生批量转文字</button>
-          <p v-if="!voiceNativeAvailable && voiceNativeReason" class="voice-panel-warning mt-1.5 text-[10px]">{{ voiceNativeReason }}</p>
         </section>
       </div>
     </aside>
@@ -238,13 +227,6 @@ export default defineComponent({
   },
   setup(props) {
     const voiceStatus = computed(() => readMaybeRef(props.state.voiceTranscriptionStatus) || {})
-    const voiceNativeStatus = computed(() => readMaybeRef(props.state.nativeVoiceTranscriptionStatus) || {})
-    const voiceNativeAvailable = computed(() => voiceNativeStatus.value.available === true)
-    const voiceNativeReason = computed(() => String(
-      readMaybeRef(props.state.nativeVoiceTranscriptionUnavailableReason)
-      || voiceNativeStatus.value.reason
-      || ''
-    ).trim())
     const voiceModels = computed(() => Array.isArray(voiceStatus.value.models) ? voiceStatus.value.models : [])
     const voiceModelSerial = computed(() => !!voiceStatus.value.backend && voiceStatus.value.backend !== 'whisper')
     const voiceSupportedDevices = computed(() => voiceStatus.value.supportedDevices || ['cpu', 'cuda'])
@@ -288,8 +270,7 @@ export default defineComponent({
     const voiceBatchCompleted = computed(() => Math.max(0, Number(voiceBatchJob.value.completed || 0)))
     const voiceBatchPercent = computed(() => Math.min(100, Math.max(0, Number(voiceBatchJob.value.percent || 0))))
     const voiceBatchSuccess = computed(() => Math.max(0, Number(voiceBatchJob.value.success || 0)))
-    const voiceBatchNative = computed(() => Math.max(0, Number(voiceBatchJob.value.native || 0)))
-    const voiceBatchProject = computed(() => Math.max(0, voiceBatchSuccess.value - voiceBatchNative.value))
+    const voiceBatchProject = voiceBatchSuccess
     const voiceBatchFailed = computed(() => Math.max(0, Number(voiceBatchJob.value.failed || 0)))
     const voiceBatchHasProgress = computed(() => voiceBatchTotal.value > 0 || voiceBatchActive.value || voiceBatchStatus.value === 'done')
     const voiceBatchStatusLabel = computed(() => ({
@@ -361,9 +342,6 @@ export default defineComponent({
     return {
       ...props.state,
       voiceStatus,
-      voiceNativeStatus,
-      voiceNativeAvailable,
-      voiceNativeReason,
       voiceModels,
       voiceModelSerial,
       voiceSupportedDevices,
@@ -388,7 +366,6 @@ export default defineComponent({
       voiceBatchCompleted,
       voiceBatchPercent,
       voiceBatchSuccess,
-      voiceBatchNative,
       voiceBatchProject,
       voiceBatchFailed,
       voiceBatchHasProgress,
@@ -583,21 +560,9 @@ export default defineComponent({
   background: var(--app-accent-hover);
 }
 
-.voice-native-batch-start {
-  border-color: var(--app-accent);
-  color: var(--app-accent);
-}
 
-.voice-native-batch-start:hover:not(:disabled) {
-  background: rgb(7 193 96 / 8%);
-}
 
 .voice-batch-start:disabled,
-.voice-native-batch-start:disabled,
-.voice-batch-cancel:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
 
 .voice-batch-cancel {
   border-color: rgb(239 68 68 / 35%);

@@ -76,7 +76,6 @@ macOS 还涉及 `libwce_integrity.dylib`、密钥捕获 helper、图片扫描 he
 | 数据库和查询 | `wce_database_open`, `wce_database_close`, `wce_query_open`, `wce_query_fetch`, `wce_query_close` |
 | 导出与签名 | `wce_export_begin`, `wce_export_write`, `wce_export_finish`, `wce_export_abort`, `wce_export_verify_seal` |
 | 加密与解密导出 | `wce_export_encrypt_begin/write/finish/abort`；可选的 `wce_export_decrypt_begin/write/finish/abort` |
-| 微信原生 ASR | `wce_native_asr_get_status`, `wce_native_asr_begin`, `wce_native_asr_poll`, `wce_native_asr_close`；受构建清单、平台和微信版本约束 |
 | CDN 图片（静态导出表可见） | `wce_cdn_image_begin`, `wce_cdn_image_poll`, `wce_cdn_image_read`, `wce_cdn_image_close`；需要进一步核对调用者及协议，不能仅凭名称确认具体行为 |
 | 内存和状态 | `wce_buffer_release`, `wce_status_message`；另有 `BridgeBootstrapProc` 导出，其用途待验证 |
 
@@ -90,7 +89,6 @@ Python 的必需/可选判定以 `_configure_abi()` 为准：基础 client/datab
 - `_WceRuntimeStatus`：broker PID、协议/许可状态、lease 到期、feature bits、build/device ID 等。
 - `_WceExport*Options`：导出会话、内容分块、输出大小、nonce；另有原生 ASR status/begin/poll/close 结构。
 
-功能位在 `NativeCoreFeature` 中：`DATABASE_READ = 1<<0`、`EXPORT = 1<<1`、`MEDIA_DECRYPT = 1<<2`、`NATIVE_ASR = 1<<4`。查询结果的实际行集编码由 `parse_native_query_page()` 解析；重现二进制协议时必须以该代码、字段长度及错误处理为准，不能把它假定为旧 WeFlow 的 JSON。
 
 `native_core_broker.py` 通过子进程、endpoint 和受管理的操作计数维持进程生命周期，并处理数据库根目录、超时及受信任构建。`native_core_realtime.py` 在其上实现业务函数，如 `open_account`、`get_sessions`、`get_messages`、`open_message_cursor`、`get_contacts_compact`、`get_group_members`、`exec_query`、`get_sns_timeline`。该业务层有较多可复用源码，但当前直接依赖原生 client。
 

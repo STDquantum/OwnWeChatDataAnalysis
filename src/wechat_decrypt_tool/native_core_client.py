@@ -59,10 +59,6 @@ _NATIVE_CORE_DISTRIBUTION_TICKET_PATTERN = re.compile(
 )
 _NATIVE_CORE_BUILD_LIFETIME_SECONDS = 45 * 24 * 60 * 60
 _MAX_ENCRYPTED_EXPORT_PLAINTEXT_SIZE = 256 * 1024 * 1024 * 1024
-_NATIVE_ASR_MAX_ACCOUNT_SIZE = 255
-_NATIVE_ASR_MAX_ACCOUNT_DIRECTORY_SIZE = 32 * 1024
-_NATIVE_ASR_MAX_CONVERSATION_SIZE = 255
-_NATIVE_ASR_MAX_TEXT_SIZE = 64 * 1024
 _ENV_NATIVE_CORE_BROKER = "WECHAT_TOOL_NATIVE_CORE_BROKER"
 _ENV_NATIVE_CORE_TRUST_KEY = "WECHAT_TOOL_NATIVE_CORE_TRUST_KEY_PATH"
 _LEGACY_WCDB_ENVIRONMENT = (
@@ -107,50 +103,14 @@ class NativeCoreFeature(IntFlag):
     DATABASE_READ = 1 << 0
     EXPORT = 1 << 1
     MEDIA_DECRYPT = 1 << 2
-    NATIVE_ASR = 1 << 4
 
 
-class NativeCoreAsrReason(IntEnum):
-    READY = 0
-    UNSUPPORTED_PLATFORM = 1
-    UNSUPPORTED_ARCHITECTURE = 2
-    RUNTIME_UNAVAILABLE = 3
-    WECHAT_NOT_RUNNING = 4
-    WECHAT_NOT_LOGGED_IN = 5
-    ACCOUNT_UNVERIFIED = 6
-    ACCOUNT_MISMATCH = 7
-    WECHAT_VERSION_MISMATCH = 8
-    WEIXIN_SHA256_MISMATCH = 9
-    BRIDGE_RESTART_REQUIRED = 10
-    BUSY = 11
-    MESSAGE_NOT_FOUND = 12
-    MESSAGE_AMBIGUOUS = 13
-    NOT_VOICE = 14
-    PROVIDER_UNAVAILABLE = 15
-    DISPATCH_FAILED = 16
-    CALLBACK_FAILED = 17
-    TIMEOUT = 18
-    CANCELLED = 19
-    INTERNAL = 20
 
 
-class NativeCoreAsrRequestState(IntEnum):
-    PENDING = 1
-    RUNNING = 2
-    SUCCEEDED = 3
-    FAILED = 4
-    CANCELLED = 5
 
 
 _NATIVE_CORE_OFFLINE_BOOTSTRAP_FEATURES = (
     NativeCoreFeature.DATABASE_READ | NativeCoreFeature.EXPORT
-)
-_NATIVE_CORE_WINDOWS_NATIVE_ASR_ABI_VERSION = 1
-_NATIVE_CORE_WINDOWS_NATIVE_ASR_FEATURE_BIT = int(NativeCoreFeature.NATIVE_ASR)
-_NATIVE_CORE_WINDOWS_NATIVE_ASR_AUTHORIZATION = "database-read"
-_NATIVE_CORE_WINDOWS_NATIVE_ASR_WECHAT_VERSION = "4.1.12.26"
-_NATIVE_CORE_WINDOWS_NATIVE_ASR_WEIXIN_SHA256 = (
-    "4914a621a810ecbc0a132b6ff8f612658cfce323d3989b3e5fe32d4ff343ba46"
 )
 
 
@@ -285,72 +245,16 @@ class _WceOwnedBuffer(ctypes.Structure):
     ]
 
 
-class _WceNativeAsrStatusOptions(ctypes.Structure):
-    _fields_ = [
-        ("struct_size", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
-        ("account_utf8", ctypes.c_char_p),
-        ("account_directory_utf8", ctypes.c_char_p),
-    ]
 
 
-class _WceNativeAsrStatus(ctypes.Structure):
-    _fields_ = [
-        ("struct_size", ctypes.c_uint32),
-        ("reason", ctypes.c_uint32),
-        ("platform_supported", ctypes.c_uint32),
-        ("ready", ctypes.c_uint32),
-        ("wechat_process_id", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
-        ("expected_wechat_version", ctypes.c_char * 32),
-        ("actual_wechat_version", ctypes.c_char * 32),
-        ("expected_weixin_sha256", ctypes.c_uint8 * 32),
-        ("actual_weixin_sha256", ctypes.c_uint8 * 32),
-    ]
 
 
-class _WceNativeAsrBeginOptions(ctypes.Structure):
-    _fields_ = [
-        ("struct_size", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
-        ("account_utf8", ctypes.c_char_p),
-        ("account_directory_utf8", ctypes.c_char_p),
-        ("conversation_utf8", ctypes.c_char_p),
-        ("server_id", ctypes.c_uint64),
-        ("local_id", ctypes.c_uint32),
-        ("reserved2", ctypes.c_uint32),
-        ("operation_nonce", ctypes.c_uint64),
-    ]
 
 
-class _WceNativeAsrPollOptions(ctypes.Structure):
-    _fields_ = [
-        ("struct_size", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
-        ("request_handle", ctypes.c_uint64),
-        ("operation_nonce", ctypes.c_uint64),
-    ]
 
 
-class _WceNativeAsrPollResult(ctypes.Structure):
-    _fields_ = [
-        ("struct_size", ctypes.c_uint32),
-        ("state", ctypes.c_uint32),
-        ("reason", ctypes.c_uint32),
-        ("terminal_status", ctypes.c_int32),
-        ("server_id", ctypes.c_uint64),
-        ("local_id", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
-    ]
 
 
-class _WceNativeAsrCloseOptions(ctypes.Structure):
-    _fields_ = [
-        ("struct_size", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
-        ("request_handle", ctypes.c_uint64),
-        ("operation_nonce", ctypes.c_uint64),
-    ]
 
 
 class _WceExportBeginOptions(ctypes.Structure):
@@ -383,61 +287,14 @@ class _WceExportFinishOptions(ctypes.Structure):
     ]
 
 
-class _WceExportEncryptBeginOptions(ctypes.Structure):
-    _fields_ = [
-        ("struct_size", ctypes.c_uint32),
-        ("chunk_size", ctypes.c_uint32),
-        ("export_id_utf8", ctypes.c_char_p),
-        ("content_key", ctypes.POINTER(ctypes.c_uint8)),
-        ("content_key_size", ctypes.c_size_t),
-        ("plaintext_size", ctypes.c_uint64),
-        ("operation_nonce", ctypes.c_uint64),
-    ]
 
 
-class _WceExportEncryptWriteOptions(ctypes.Structure):
-    _fields_ = [
-        ("struct_size", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
-        ("export_handle", ctypes.c_uint64),
-        ("operation_nonce", ctypes.c_uint64),
-        ("data", ctypes.POINTER(ctypes.c_uint8)),
-        ("size", ctypes.c_size_t),
-    ]
 
 
-class _WceExportDecryptBeginOptions(ctypes.Structure):
-    _fields_ = [
-        ("struct_size", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
-        ("header", ctypes.POINTER(ctypes.c_uint8)),
-        ("header_size", ctypes.c_size_t),
-        ("content_key", ctypes.POINTER(ctypes.c_uint8)),
-        ("content_key_size", ctypes.c_size_t),
-        ("operation_nonce", ctypes.c_uint64),
-    ]
 
 
-class _WceExportDecryptInfo(ctypes.Structure):
-    _fields_ = [
-        ("struct_size", ctypes.c_uint32),
-        ("chunk_size", ctypes.c_uint32),
-        ("plaintext_size", ctypes.c_uint64),
-        ("chunk_count", ctypes.c_uint64),
-        ("header_size", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
-    ]
 
 
-class _WceExportDecryptWriteOptions(ctypes.Structure):
-    _fields_ = [
-        ("struct_size", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
-        ("export_handle", ctypes.c_uint64),
-        ("operation_nonce", ctypes.c_uint64),
-        ("record", ctypes.POINTER(ctypes.c_uint8)),
-        ("record_size", ctypes.c_size_t),
-    ]
 
 
 class _WceExportVerifyOptions(ctypes.Structure):
@@ -480,26 +337,8 @@ class NativeCoreRuntimeStatus:
     startup_nonce: bytes = field(repr=False)
 
 
-@dataclass(frozen=True)
-class NativeCoreAsrStatus:
-    reason: NativeCoreAsrReason
-    platform_supported: bool
-    ready: bool
-    wechat_process_id: int
-    expected_wechat_version: str
-    actual_wechat_version: str
-    expected_weixin_sha256: bytes = field(repr=False)
-    actual_weixin_sha256: bytes = field(repr=False)
 
 
-@dataclass(frozen=True)
-class NativeCoreAsrPollResult:
-    state: NativeCoreAsrRequestState
-    reason: NativeCoreAsrReason
-    terminal_status: NativeCoreStatus
-    server_id: int
-    local_id: int
-    text: str
 
 
 @dataclass(frozen=True)
@@ -529,11 +368,6 @@ class NativeCoreBuildManifest:
     distribution_mode: str = "public"
     distribution_capsule: str | None = field(default=None, repr=False)
     platform: str = "windows"
-    native_asr_abi_version: int = 0
-    native_asr_feature_bit: int = 0
-    native_asr_authorization: str = ""
-    native_asr_target_wechat_version: str = ""
-    native_asr_target_weixin_sha256: str = ""
     macos_client_signer_sha256: bytes = field(default=b"\0" * 32, repr=False)
     macos_broker_signer_sha256: bytes = field(default=b"\0" * 32, repr=False)
     macos_host_signer_sha256: bytes = field(default=b"\0" * 32, repr=False)
@@ -583,71 +417,8 @@ class NativeCoreVerifiedExportSeal:
     device_id: bytes
 
 
-@dataclass(frozen=True)
-class NativeCoreEncryptedExportHeader:
-    export_id: str
-    plaintext_size: int
-    chunk_size: int
-    chunk_count: int
-    salt: bytes = field(repr=False)
-    encoded: bytes = field(repr=False)
 
 
-def parse_native_encrypted_export_header(
-    payload: bytes,
-    *,
-    expected_export_id: str | None = None,
-    expected_plaintext_size: int | None = None,
-) -> NativeCoreEncryptedExportHeader:
-    raw = bytes(payload)
-    if len(raw) < 65 or len(raw) > 192:
-        raise NativeCoreProtocolError("wechatdb encrypted export header has an invalid size.")
-    (
-        magic,
-        version,
-        algorithm,
-        header_size,
-        chunk_size,
-        plaintext_size,
-        chunk_count,
-        export_id_size,
-        reserved,
-        salt,
-    ) = struct.unpack_from("<4sHHIIQQII24s", raw, 0)
-    if (
-        magic != b"WEC1"
-        or version != 1
-        or algorithm != 1
-        or header_size != len(raw)
-        or header_size != 64 + export_id_size
-        or not 1 <= export_id_size <= 128
-        or reserved != 0
-        or not 64 * 1024 <= chunk_size <= 768 * 1024
-        or plaintext_size <= 0
-        or plaintext_size > _MAX_ENCRYPTED_EXPORT_PLAINTEXT_SIZE
-    ):
-        raise NativeCoreProtocolError("wechatdb encrypted export header is invalid.")
-    expected_chunks = (plaintext_size + chunk_size - 1) // chunk_size
-    if chunk_count != expected_chunks:
-        raise NativeCoreProtocolError("wechatdb encrypted export chunk count is invalid.")
-    try:
-        export_id = raw[64:].decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise NativeCoreProtocolError("wechatdb encrypted export id is not UTF-8.") from exc
-    if not export_id or any(ord(value) < 0x20 or ord(value) == 0x7F for value in export_id):
-        raise NativeCoreProtocolError("wechatdb encrypted export id contains control characters.")
-    if expected_export_id is not None and export_id != expected_export_id:
-        raise NativeCoreProtocolError("wechatdb encrypted export id does not match the request.")
-    if expected_plaintext_size is not None and plaintext_size != int(expected_plaintext_size):
-        raise NativeCoreProtocolError("wechatdb encrypted export size does not match the request.")
-    return NativeCoreEncryptedExportHeader(
-        export_id=export_id,
-        plaintext_size=int(plaintext_size),
-        chunk_size=int(chunk_size),
-        chunk_count=int(chunk_count),
-        salt=bytes(salt),
-        encoded=raw,
-    )
 
 
 class _RowsetReader:
@@ -957,10 +728,6 @@ def _load_native_core_build_manifest(
     offline_bootstrap_feature_bits_value = payload.get(
         "offlineBootstrapFeatureBits"
     )
-    native_asr_abi_version_value = payload.get("nativeAsrAbiVersion", 0)
-    native_asr_feature_bit_value = payload.get("nativeAsrFeatureBit", 0)
-    native_asr_authorization_value = payload.get("nativeAsrAuthorization", "")
-    native_asr_target_value = payload.get("nativeAsrTarget")
     read_only_build = payload.get("readOnlyBuild")
     wechat_actions_value = payload.get("wechatActions")
     offline_export_seal_format = payload.get("offlineExportSealFormat")
@@ -1163,31 +930,10 @@ def _load_native_core_build_manifest(
             raise NativeCoreProtocolError(
                 "wechatdb native build manifest contains an invalid macOS private-PKI policy."
             )
-    if native_asr_target_value is None:
-        native_asr_target_wechat_version = ""
-        native_asr_target_weixin_sha256 = ""
-    elif (
-        not isinstance(native_asr_target_value, dict)
-        or frozenset(native_asr_target_value)
-        != frozenset({"wechatVersion", "weixinSha256"})
-        or not isinstance(native_asr_target_value.get("wechatVersion"), str)
-        or not isinstance(native_asr_target_value.get("weixinSha256"), str)
-    ):
-        raise NativeCoreProtocolError(
-            "wechatdb native build manifest contains an invalid native ASR target."
-        )
-    else:
-        native_asr_target_wechat_version = native_asr_target_value["wechatVersion"]
-        native_asr_target_weixin_sha256 = native_asr_target_value["weixinSha256"]
     if (
         type(offline_bootstrap_feature_bits_value) is not int
         or offline_bootstrap_feature_bits_value < 0
         or not isinstance(offline_export_seal_format, str)
-        or type(native_asr_abi_version_value) is not int
-        or native_asr_abi_version_value < 0
-        or type(native_asr_feature_bit_value) is not int
-        or native_asr_feature_bit_value < 0
-        or not isinstance(native_asr_authorization_value, str)
     ):
         raise NativeCoreProtocolError(
             "wechatdb native build manifest contains invalid offline bootstrap fields."
@@ -1308,11 +1054,6 @@ def _load_native_core_build_manifest(
         distribution_mode=distribution_mode,
         distribution_capsule=distribution_capsule,
         platform=manifest_platform,
-        native_asr_abi_version=native_asr_abi_version_value,
-        native_asr_feature_bit=native_asr_feature_bit_value,
-        native_asr_authorization=native_asr_authorization_value,
-        native_asr_target_wechat_version=native_asr_target_wechat_version,
-        native_asr_target_weixin_sha256=native_asr_target_weixin_sha256,
         read_only_build=read_only_build,
         macos_client_signer_sha256=macos_client_signer_digest,
         macos_broker_signer_sha256=macos_broker_signer_digest,
@@ -1727,75 +1468,12 @@ def _operation_nonce() -> int:
     return nonce
 
 
-def _encode_native_asr_utf8(value: str, *, field_name: str, maximum_size: int) -> bytes:
-    if not isinstance(value, str):
-        raise ValueError(f"{field_name} must be a string")
-    try:
-        encoded = value.encode("utf-8")
-    except UnicodeEncodeError as exc:
-        raise ValueError(f"{field_name} must be valid UTF-8") from exc
-    if not encoded or len(encoded) > maximum_size or b"\0" in encoded:
-        raise ValueError(
-            f"{field_name} must be 1 to {maximum_size} UTF-8 bytes without NUL bytes"
-        )
-    return encoded
 
 
-def _encode_native_asr_account_directory(
-    value: str | os.PathLike[str],
-) -> bytes:
-    try:
-        path_value = os.fspath(value)
-    except TypeError as exc:
-        raise ValueError("account_directory must be a path string") from exc
-    if not isinstance(path_value, str):
-        raise ValueError("account_directory must be a path string")
-    if not Path(path_value).is_absolute():
-        raise ValueError("account_directory must be an absolute path")
-    return _encode_native_asr_utf8(
-        path_value,
-        field_name="account_directory",
-        maximum_size=_NATIVE_ASR_MAX_ACCOUNT_DIRECTORY_SIZE,
-    )
 
 
-def _decode_native_asr_fixed_utf8(
-    value: _WceNativeAsrStatus,
-    field_name: str,
-) -> str:
-    field = getattr(type(value), field_name)
-    raw = ctypes.string_at(ctypes.addressof(value) + field.offset, 32)
-    terminator = raw.find(b"\0")
-    if terminator < 0 or any(raw[terminator + 1 :]):
-        raise NativeCoreProtocolError(
-            f"wechatdb native ASR returned an invalid {field_name}."
-        )
-    try:
-        return raw[:terminator].decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise NativeCoreProtocolError(
-            f"wechatdb native ASR returned a non-UTF-8 {field_name}."
-        ) from exc
 
 
-def _decode_native_asr_owned_text(output: _WceOwnedBuffer) -> str:
-    expected_size = ctypes.sizeof(_WceOwnedBuffer)
-    output_size = int(output.size)
-    if (
-        int(output.struct_size) != expected_size
-        or int(output.flags) != 0
-        or output_size > _NATIVE_ASR_MAX_TEXT_SIZE
-        or (output_size == 0 and bool(output.data))
-        or (output_size != 0 and not bool(output.data))
-    ):
-        raise NativeCoreProtocolError("wechatdb native ASR returned an invalid owned buffer.")
-    payload = ctypes.string_at(output.data, output_size) if output_size else b""
-    if b"\0" in payload:
-        raise NativeCoreProtocolError("wechatdb native ASR returned text containing a NUL byte.")
-    try:
-        return payload.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise NativeCoreProtocolError("wechatdb native ASR returned non-UTF-8 text.") from exc
 
 
 class NativeCoreClient:
@@ -1849,9 +1527,6 @@ class NativeCoreClient:
         self._database_handles: set[int] = set()
         self._query_handles: dict[int, int] = {}
         self._export_handles: set[int] = set()
-        self._encrypted_export_handles: set[int] = set()
-        self._decrypted_export_handles: set[int] = set()
-        self._native_asr_handles: set[int] = set()
         try:
             runtime_status = self.get_status()
             _verify_native_core_component_build_ids(
@@ -1872,16 +1547,6 @@ class NativeCoreClient:
             manifest.distribution_mode != self._build_manifest.distribution_mode
             or manifest.distribution_capsule
             != self._build_manifest.distribution_capsule
-            or manifest.native_asr_authorization
-            != self._build_manifest.native_asr_authorization
-            or manifest.native_asr_abi_version
-            != self._build_manifest.native_asr_abi_version
-            or manifest.native_asr_feature_bit
-            != self._build_manifest.native_asr_feature_bit
-            or manifest.native_asr_target_wechat_version
-            != self._build_manifest.native_asr_target_wechat_version
-            or manifest.native_asr_target_weixin_sha256
-            != self._build_manifest.native_asr_target_weixin_sha256
         ):
             raise NativeCoreProtocolError(
                 "wechatdb native distribution identity changed after client initialization."
@@ -1897,9 +1562,6 @@ class NativeCoreClient:
     def build_manifest(self) -> NativeCoreBuildManifest:
         return self._build_manifest
 
-    @property
-    def supports_native_asr(self) -> bool:
-        return self._supports_native_asr
 
     def _configure_abi(self) -> None:
         lib = self._library
@@ -1921,10 +1583,6 @@ class NativeCoreClient:
             "wce_export_write",
             "wce_export_finish",
             "wce_export_abort",
-            "wce_export_encrypt_begin",
-            "wce_export_encrypt_write",
-            "wce_export_encrypt_finish",
-            "wce_export_encrypt_abort",
             "wce_buffer_release",
             "wce_status_message",
         )
@@ -1934,115 +1592,6 @@ class NativeCoreClient:
                 "wechatdb native client is missing ABI symbols: " + ", ".join(missing)
             )
 
-        decrypt_symbols = (
-            "wce_export_decrypt_begin",
-            "wce_export_decrypt_write",
-            "wce_export_decrypt_finish",
-            "wce_export_decrypt_abort",
-        )
-        available_decrypt_symbols = tuple(
-            name for name in decrypt_symbols if hasattr(lib, name)
-        )
-        if available_decrypt_symbols and len(available_decrypt_symbols) != len(
-            decrypt_symbols
-        ):
-            missing_decrypt_symbols = (
-                name for name in decrypt_symbols if name not in available_decrypt_symbols
-            )
-            raise NativeCoreProtocolError(
-                "wechatdb native client has an incomplete WEC1 decryption ABI: "
-                + ", ".join(missing_decrypt_symbols)
-            )
-        self._supports_export_decryption = bool(available_decrypt_symbols)
-        native_asr_symbols = (
-            "wce_native_asr_get_status",
-            "wce_native_asr_begin",
-            "wce_native_asr_poll",
-            "wce_native_asr_close",
-        )
-        available_native_asr_symbols = tuple(
-            name for name in native_asr_symbols if hasattr(lib, name)
-        )
-        if available_native_asr_symbols and len(available_native_asr_symbols) != len(
-            native_asr_symbols
-        ):
-            missing_native_asr_symbols = (
-                name for name in native_asr_symbols if name not in available_native_asr_symbols
-            )
-            raise NativeCoreProtocolError(
-                "wechatdb native client has an incomplete native ASR ABI: "
-                + ", ".join(missing_native_asr_symbols)
-            )
-        formal_windows_build = (
-            self._build_manifest.platform == "windows"
-            and not self._build_manifest.development_build
-        )
-        disabled_native_asr_contract = (
-            self._build_manifest.native_asr_abi_version == 0
-            and self._build_manifest.native_asr_feature_bit == 0
-            and self._build_manifest.native_asr_authorization in {"", "none"}
-            and self._build_manifest.native_asr_target_wechat_version == ""
-            and self._build_manifest.native_asr_target_weixin_sha256 == ""
-        )
-        fused_native_asr_contract = (
-            formal_windows_build and not disabled_native_asr_contract
-        )
-        if fused_native_asr_contract:
-            native_asr_manifest_errors: list[str] = []
-            if (
-                self._build_manifest.native_asr_abi_version
-                != _NATIVE_CORE_WINDOWS_NATIVE_ASR_ABI_VERSION
-            ):
-                native_asr_manifest_errors.append(
-                    "nativeAsrAbiVersion must equal "
-                    f"{_NATIVE_CORE_WINDOWS_NATIVE_ASR_ABI_VERSION}"
-                )
-            if (
-                self._build_manifest.native_asr_feature_bit
-                != _NATIVE_CORE_WINDOWS_NATIVE_ASR_FEATURE_BIT
-            ):
-                native_asr_manifest_errors.append(
-                    "nativeAsrFeatureBit must equal "
-                    f"{_NATIVE_CORE_WINDOWS_NATIVE_ASR_FEATURE_BIT}"
-                )
-            if (
-                self._build_manifest.native_asr_authorization
-                != _NATIVE_CORE_WINDOWS_NATIVE_ASR_AUTHORIZATION
-            ):
-                native_asr_manifest_errors.append(
-                    "nativeAsrAuthorization must equal "
-                    f"{_NATIVE_CORE_WINDOWS_NATIVE_ASR_AUTHORIZATION}"
-                )
-            if (
-                self._build_manifest.native_asr_target_wechat_version
-                != _NATIVE_CORE_WINDOWS_NATIVE_ASR_WECHAT_VERSION
-            ):
-                native_asr_manifest_errors.append(
-                    "nativeAsrTarget.wechatVersion must equal "
-                    f"{_NATIVE_CORE_WINDOWS_NATIVE_ASR_WECHAT_VERSION}"
-                )
-            if (
-                self._build_manifest.native_asr_target_weixin_sha256
-                != _NATIVE_CORE_WINDOWS_NATIVE_ASR_WEIXIN_SHA256
-            ):
-                native_asr_manifest_errors.append(
-                    "nativeAsrTarget.weixinSha256 must equal "
-                    f"{_NATIVE_CORE_WINDOWS_NATIVE_ASR_WEIXIN_SHA256}"
-                )
-            if native_asr_manifest_errors:
-                raise NativeCoreProtocolError(
-                    "wechatdb native ASR manifest "
-                    + "; ".join(native_asr_manifest_errors)
-                    + "."
-                )
-            if not available_native_asr_symbols:
-                raise NativeCoreProtocolError(
-                    "wechatdb native ASR manifest declares fused support, but the "
-                    "client is missing all native ASR ABI symbols."
-                )
-        self._supports_native_asr = bool(available_native_asr_symbols) and (
-            fused_native_asr_contract
-        )
         self._supports_export_verification = hasattr(lib, "wce_export_verify_seal")
         if (
             self._build_manifest.root_public_key_compiled
@@ -2119,82 +1668,6 @@ class NativeCoreClient:
         lib.wce_export_finish.restype = ctypes.c_int32
         lib.wce_export_abort.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64]
         lib.wce_export_abort.restype = ctypes.c_int32
-        lib.wce_export_encrypt_begin.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(_WceExportEncryptBeginOptions),
-            ctypes.POINTER(ctypes.c_uint64),
-            ctypes.POINTER(_WceOwnedBuffer),
-        ]
-        lib.wce_export_encrypt_begin.restype = ctypes.c_int32
-        lib.wce_export_encrypt_write.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(_WceExportEncryptWriteOptions),
-            ctypes.POINTER(_WceOwnedBuffer),
-        ]
-        lib.wce_export_encrypt_write.restype = ctypes.c_int32
-        lib.wce_export_encrypt_finish.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_uint64,
-            ctypes.c_uint64,
-        ]
-        lib.wce_export_encrypt_finish.restype = ctypes.c_int32
-        lib.wce_export_encrypt_abort.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_uint64,
-            ctypes.c_uint64,
-        ]
-        lib.wce_export_encrypt_abort.restype = ctypes.c_int32
-        if self._supports_export_decryption:
-            lib.wce_export_decrypt_begin.argtypes = [
-                ctypes.c_void_p,
-                ctypes.POINTER(_WceExportDecryptBeginOptions),
-                ctypes.POINTER(ctypes.c_uint64),
-                ctypes.POINTER(_WceExportDecryptInfo),
-            ]
-            lib.wce_export_decrypt_begin.restype = ctypes.c_int32
-            lib.wce_export_decrypt_write.argtypes = [
-                ctypes.c_void_p,
-                ctypes.POINTER(_WceExportDecryptWriteOptions),
-                ctypes.POINTER(_WceOwnedBuffer),
-            ]
-            lib.wce_export_decrypt_write.restype = ctypes.c_int32
-            lib.wce_export_decrypt_finish.argtypes = [
-                ctypes.c_void_p,
-                ctypes.c_uint64,
-                ctypes.c_uint64,
-            ]
-            lib.wce_export_decrypt_finish.restype = ctypes.c_int32
-            lib.wce_export_decrypt_abort.argtypes = [
-                ctypes.c_void_p,
-                ctypes.c_uint64,
-                ctypes.c_uint64,
-            ]
-            lib.wce_export_decrypt_abort.restype = ctypes.c_int32
-        if self._supports_native_asr:
-            lib.wce_native_asr_get_status.argtypes = [
-                ctypes.c_void_p,
-                ctypes.POINTER(_WceNativeAsrStatusOptions),
-                ctypes.POINTER(_WceNativeAsrStatus),
-            ]
-            lib.wce_native_asr_get_status.restype = ctypes.c_int32
-            lib.wce_native_asr_begin.argtypes = [
-                ctypes.c_void_p,
-                ctypes.POINTER(_WceNativeAsrBeginOptions),
-                ctypes.POINTER(ctypes.c_uint64),
-            ]
-            lib.wce_native_asr_begin.restype = ctypes.c_int32
-            lib.wce_native_asr_poll.argtypes = [
-                ctypes.c_void_p,
-                ctypes.POINTER(_WceNativeAsrPollOptions),
-                ctypes.POINTER(_WceNativeAsrPollResult),
-                ctypes.POINTER(_WceOwnedBuffer),
-            ]
-            lib.wce_native_asr_poll.restype = ctypes.c_int32
-            lib.wce_native_asr_close.argtypes = [
-                ctypes.c_void_p,
-                ctypes.POINTER(_WceNativeAsrCloseOptions),
-            ]
-            lib.wce_native_asr_close.restype = ctypes.c_int32
         if self._supports_export_verification:
             lib.wce_export_verify_seal.argtypes = [
                 ctypes.POINTER(_WceExportVerifyOptions),
@@ -2242,35 +1715,6 @@ class NativeCoreClient:
                 return
             handle = self._handle
             if handle.value:
-                for request_handle in tuple(self._native_asr_handles):
-                    try:
-                        options = _WceNativeAsrCloseOptions(
-                            struct_size=ctypes.sizeof(_WceNativeAsrCloseOptions),
-                            reserved=0,
-                            request_handle=request_handle,
-                            operation_nonce=_operation_nonce(),
-                        )
-                        self._library.wce_native_asr_close(handle, ctypes.byref(options))
-                    except Exception:
-                        pass
-                for export_handle in tuple(self._decrypted_export_handles):
-                    try:
-                        self._library.wce_export_decrypt_abort(
-                            handle,
-                            ctypes.c_uint64(export_handle),
-                            ctypes.c_uint64(_operation_nonce()),
-                        )
-                    except Exception:
-                        pass
-                for export_handle in tuple(self._encrypted_export_handles):
-                    try:
-                        self._library.wce_export_encrypt_abort(
-                            handle,
-                            ctypes.c_uint64(export_handle),
-                            ctypes.c_uint64(_operation_nonce()),
-                        )
-                    except Exception:
-                        pass
                 for export_handle in tuple(self._export_handles):
                     try:
                         self._library.wce_export_abort(
@@ -2301,9 +1745,6 @@ class NativeCoreClient:
             self._query_handles.clear()
             self._database_handles.clear()
             self._export_handles.clear()
-            self._encrypted_export_handles.clear()
-            self._decrypted_export_handles.clear()
-            self._native_asr_handles.clear()
             self._closed = True
             self._handle = ctypes.c_void_p()
             if handle.value:
@@ -2437,256 +1878,10 @@ class NativeCoreClient:
             )
             self._raise_for_status(rc, "authorize operation")
 
-    def _require_native_asr(self) -> None:
-        if not self._supports_native_asr:
-            raise NativeCoreProtocolError(
-                "wechatdb native client does not implement the native ASR ABI."
-            )
 
-    def get_native_asr_status(
-        self,
-        account: str,
-        account_directory: str | os.PathLike[str],
-    ) -> NativeCoreAsrStatus:
-        self._require_native_asr()
-        encoded_account = _encode_native_asr_utf8(
-            account,
-            field_name="account",
-            maximum_size=_NATIVE_ASR_MAX_ACCOUNT_SIZE,
-        )
-        encoded_account_directory = _encode_native_asr_account_directory(
-            account_directory
-        )
-        options = _WceNativeAsrStatusOptions(
-            struct_size=ctypes.sizeof(_WceNativeAsrStatusOptions),
-            reserved=0,
-            account_utf8=encoded_account,
-            account_directory_utf8=encoded_account_directory,
-        )
-        status = _WceNativeAsrStatus(
-            struct_size=ctypes.sizeof(_WceNativeAsrStatus)
-        )
-        with self._lock:
-            rc = int(
-                self._library.wce_native_asr_get_status(
-                    self._open_handle(), ctypes.byref(options), ctypes.byref(status)
-                )
-            )
-            self._raise_for_status(rc, "get native ASR status")
 
-        if (
-            int(status.struct_size) != ctypes.sizeof(_WceNativeAsrStatus)
-            or int(status.reserved) != 0
-            or int(status.platform_supported) not in {0, 1}
-            or int(status.ready) not in {0, 1}
-        ):
-            raise NativeCoreProtocolError(
-                "wechatdb native ASR returned invalid status metadata."
-            )
-        try:
-            reason = NativeCoreAsrReason(int(status.reason))
-        except ValueError as exc:
-            raise NativeCoreProtocolError(
-                "wechatdb native ASR returned an unknown status reason."
-            ) from exc
-        platform_supported = bool(status.platform_supported)
-        ready = bool(status.ready)
-        process_id = int(status.wechat_process_id)
-        if (ready and (reason is not NativeCoreAsrReason.READY or not platform_supported or not process_id)) or (
-            not ready and reason is NativeCoreAsrReason.READY
-        ):
-            raise NativeCoreProtocolError(
-                "wechatdb native ASR returned an inconsistent readiness status."
-            )
-        return NativeCoreAsrStatus(
-            reason=reason,
-            platform_supported=platform_supported,
-            ready=ready,
-            wechat_process_id=process_id,
-            expected_wechat_version=_decode_native_asr_fixed_utf8(
-                status, "expected_wechat_version"
-            ),
-            actual_wechat_version=_decode_native_asr_fixed_utf8(
-                status, "actual_wechat_version"
-            ),
-            expected_weixin_sha256=bytes(status.expected_weixin_sha256),
-            actual_weixin_sha256=bytes(status.actual_weixin_sha256),
-        )
 
-    def begin_native_asr(
-        self,
-        account: str,
-        account_directory: str | os.PathLike[str],
-        conversation: str,
-        server_id: int,
-        local_id: int = 0,
-    ) -> int:
-        self._require_native_asr()
-        encoded_account = _encode_native_asr_utf8(
-            account,
-            field_name="account",
-            maximum_size=_NATIVE_ASR_MAX_ACCOUNT_SIZE,
-        )
-        encoded_account_directory = _encode_native_asr_account_directory(
-            account_directory
-        )
-        encoded_conversation = _encode_native_asr_utf8(
-            conversation,
-            field_name="conversation",
-            maximum_size=_NATIVE_ASR_MAX_CONVERSATION_SIZE,
-        )
-        server_id_value = int(server_id)
-        local_id_value = int(local_id)
-        if not 1 <= server_id_value <= 0xFFFF_FFFF_FFFF_FFFF:
-            raise ValueError("server_id must be between 1 and 18446744073709551615")
-        if not 0 <= local_id_value <= 0xFFFF_FFFF:
-            raise ValueError("local_id must be between 0 and 4294967295")
-        options = _WceNativeAsrBeginOptions(
-            struct_size=ctypes.sizeof(_WceNativeAsrBeginOptions),
-            reserved=0,
-            account_utf8=encoded_account,
-            account_directory_utf8=encoded_account_directory,
-            conversation_utf8=encoded_conversation,
-            server_id=server_id_value,
-            local_id=local_id_value,
-            reserved2=0,
-            operation_nonce=_operation_nonce(),
-        )
-        output = ctypes.c_uint64()
-        with self._lock:
-            rc = int(
-                self._library.wce_native_asr_begin(
-                    self._open_handle(), ctypes.byref(options), ctypes.byref(output)
-                )
-            )
-            self._raise_for_status(rc, "begin native ASR")
-            if not output.value:
-                raise NativeCoreProtocolError(
-                    "wechatdb native ASR returned an empty request handle."
-                )
-            request_handle = int(output.value)
-            self._native_asr_handles.add(request_handle)
-        return request_handle
 
-    def poll_native_asr(self, request_handle: int) -> NativeCoreAsrPollResult:
-        self._require_native_asr()
-        handle_value = int(request_handle)
-        if not 1 <= handle_value <= 0xFFFF_FFFF_FFFF_FFFF:
-            raise ValueError("request_handle must be between 1 and 18446744073709551615")
-        options = _WceNativeAsrPollOptions(
-            struct_size=ctypes.sizeof(_WceNativeAsrPollOptions),
-            reserved=0,
-            request_handle=handle_value,
-            operation_nonce=_operation_nonce(),
-        )
-        result = _WceNativeAsrPollResult(
-            struct_size=ctypes.sizeof(_WceNativeAsrPollResult)
-        )
-        output = _WceOwnedBuffer(struct_size=ctypes.sizeof(_WceOwnedBuffer))
-        with self._lock:
-            if handle_value not in self._native_asr_handles:
-                raise NativeCoreUnavailableError(
-                    "wechatdb native ASR request handle is closed."
-                )
-            try:
-                rc = int(
-                    self._library.wce_native_asr_poll(
-                        self._open_handle(),
-                        ctypes.byref(options),
-                        ctypes.byref(result),
-                        ctypes.byref(output),
-                    )
-                )
-                self._raise_for_status(rc, "poll native ASR")
-                text = _decode_native_asr_owned_text(output)
-            finally:
-                self._library.wce_buffer_release(ctypes.byref(output))
-
-        if (
-            int(result.struct_size) != ctypes.sizeof(_WceNativeAsrPollResult)
-            or int(result.reserved) != 0
-            or int(result.server_id) == 0
-        ):
-            raise NativeCoreProtocolError(
-                "wechatdb native ASR returned invalid poll metadata."
-            )
-        try:
-            state = NativeCoreAsrRequestState(int(result.state))
-            reason = NativeCoreAsrReason(int(result.reason))
-            terminal_status = NativeCoreStatus(int(result.terminal_status))
-        except ValueError as exc:
-            raise NativeCoreProtocolError(
-                "wechatdb native ASR returned an unknown poll state."
-            ) from exc
-        terminal = state in {
-            NativeCoreAsrRequestState.SUCCEEDED,
-            NativeCoreAsrRequestState.FAILED,
-            NativeCoreAsrRequestState.CANCELLED,
-        }
-        if (
-            (
-                state is NativeCoreAsrRequestState.SUCCEEDED
-                and (
-                    not text
-                    or reason is not NativeCoreAsrReason.READY
-                    or terminal_status is not NativeCoreStatus.OK
-                )
-            )
-            or (state is not NativeCoreAsrRequestState.SUCCEEDED and bool(text))
-            or (
-                not terminal
-                and (
-                    reason is not NativeCoreAsrReason.READY
-                    or terminal_status is not NativeCoreStatus.OK
-                )
-            )
-        ):
-            raise NativeCoreProtocolError(
-                "wechatdb native ASR returned an inconsistent poll result."
-            )
-        return NativeCoreAsrPollResult(
-            state=state,
-            reason=reason,
-            terminal_status=terminal_status,
-            server_id=int(result.server_id),
-            local_id=int(result.local_id),
-            text=text,
-        )
-
-    def close_native_asr(self, request_handle: int) -> None:
-        self._require_native_asr()
-        handle_value = int(request_handle)
-        if not 1 <= handle_value <= 0xFFFF_FFFF_FFFF_FFFF:
-            raise ValueError("request_handle must be between 1 and 18446744073709551615")
-        options = _WceNativeAsrCloseOptions(
-            struct_size=ctypes.sizeof(_WceNativeAsrCloseOptions),
-            reserved=0,
-            request_handle=handle_value,
-            operation_nonce=_operation_nonce(),
-        )
-        with self._lock:
-            if handle_value not in self._native_asr_handles:
-                return
-            rc = int(
-                self._library.wce_native_asr_close(
-                    self._open_handle(), ctypes.byref(options)
-                )
-            )
-            if rc in {
-                int(NativeCoreStatus.OK),
-                int(NativeCoreStatus.NOT_FOUND),
-                int(NativeCoreStatus.LICENSE_REQUIRED),
-                int(NativeCoreStatus.LEASE_INVALID),
-                int(NativeCoreStatus.LEASE_EXPIRED),
-                int(NativeCoreStatus.FEATURE_DENIED),
-                int(NativeCoreStatus.BUILD_MISMATCH),
-                int(NativeCoreStatus.DEVICE_MISMATCH),
-                int(NativeCoreStatus.TAMPER_DETECTED),
-                int(NativeCoreStatus.LIMIT),
-            }:
-                self._native_asr_handles.discard(handle_value)
-                return
-            self._raise_for_status(rc, "close native ASR")
 
     def open_database(
         self,
@@ -3083,325 +2278,13 @@ class NativeCoreClient:
                 return
             self._raise_for_status(rc, "abort export")
 
-    def begin_encrypted_export(
-        self,
-        export_id: str,
-        *,
-        plaintext_size: int,
-        content_key: bytes | bytearray | memoryview,
-        chunk_size: int = 512 * 1024,
-    ) -> NativeCoreEncryptedExportSession:
-        encoded_id = str(export_id or "").encode("utf-8")
-        total_size = int(plaintext_size)
-        selected_chunk_size = int(chunk_size)
-        if (
-            not encoded_id
-            or len(encoded_id) > 128
-            or any(value < 0x20 or value == 0x7F for value in encoded_id)
-        ):
-            raise ValueError("export_id must be 1 to 128 UTF-8 bytes without control bytes")
-        if not 1 <= total_size <= _MAX_ENCRYPTED_EXPORT_PLAINTEXT_SIZE:
-            raise ValueError("plaintext_size must be between 1 and 274877906944")
-        if not 64 * 1024 <= selected_chunk_size <= 768 * 1024:
-            raise ValueError("chunk_size must be between 65536 and 786432")
-        key = bytearray(content_key)
-        if len(key) != 32:
-            key[:] = b"\x00" * len(key)
-            raise ValueError("content_key must contain exactly 32 bytes")
 
-        key_buffer = (ctypes.c_uint8 * len(key)).from_buffer_copy(key)
-        options = _WceExportEncryptBeginOptions(
-            struct_size=ctypes.sizeof(_WceExportEncryptBeginOptions),
-            chunk_size=selected_chunk_size,
-            export_id_utf8=encoded_id,
-            content_key=ctypes.cast(key_buffer, ctypes.POINTER(ctypes.c_uint8)),
-            content_key_size=len(key),
-            plaintext_size=total_size,
-            operation_nonce=_operation_nonce(),
-        )
-        handle_output = ctypes.c_uint64()
-        header_output = _WceOwnedBuffer(struct_size=ctypes.sizeof(_WceOwnedBuffer))
-        with self._lock:
-            export_handle = 0
-            try:
-                try:
-                    rc = int(
-                        self._library.wce_export_encrypt_begin(
-                            self._open_handle(),
-                            ctypes.byref(options),
-                            ctypes.byref(handle_output),
-                            ctypes.byref(header_output),
-                        )
-                    )
-                    export_handle = int(handle_output.value)
-                    self._raise_for_status(rc, "begin encrypted export")
-                    if (
-                        not export_handle
-                        or not header_output.data
-                        or not 65 <= header_output.size <= 192
-                    ):
-                        raise NativeCoreProtocolError(
-                            "wechatdb native encrypted export returned an invalid handle or header."
-                        )
-                    header_bytes = ctypes.string_at(
-                        header_output.data, header_output.size
-                    )
-                finally:
-                    ctypes.memset(ctypes.addressof(key_buffer), 0, len(key))
-                    key[:] = b"\x00" * len(key)
-                    self._library.wce_buffer_release(ctypes.byref(header_output))
 
-                header = parse_native_encrypted_export_header(
-                    header_bytes,
-                    expected_export_id=encoded_id.decode("utf-8"),
-                    expected_plaintext_size=total_size,
-                )
-                if header.chunk_size != selected_chunk_size:
-                    raise NativeCoreProtocolError(
-                        "wechatdb encrypted export chunk size does not match the request."
-                    )
-            except BaseException:
-                if export_handle:
-                    self._encrypted_export_handles.add(export_handle)
-                    try:
-                        self._abort_encrypted_export(export_handle)
-                    except Exception:
-                        pass
-                raise
-            self._encrypted_export_handles.add(export_handle)
-        return NativeCoreEncryptedExportSession(self, export_handle, header)
 
-    def _write_encrypted_export(self, export_handle: int, data: bytes) -> bytes:
-        payload = bytes(data)
-        if not payload or len(payload) > 768 * 1024:
-            raise ValueError("encrypted export chunks must be between 1 and 786432 bytes")
-        data_buffer = (ctypes.c_uint8 * len(payload)).from_buffer_copy(payload)
-        options = _WceExportEncryptWriteOptions(
-            struct_size=ctypes.sizeof(_WceExportEncryptWriteOptions),
-            reserved=0,
-            export_handle=export_handle,
-            operation_nonce=_operation_nonce(),
-            data=ctypes.cast(data_buffer, ctypes.POINTER(ctypes.c_uint8)),
-            size=len(payload),
-        )
-        output = _WceOwnedBuffer(struct_size=ctypes.sizeof(_WceOwnedBuffer))
-        with self._lock:
-            if export_handle not in self._encrypted_export_handles:
-                raise NativeCoreUnavailableError(
-                    "wechatdb native encrypted export handle is closed."
-                )
-            try:
-                rc = int(
-                    self._library.wce_export_encrypt_write(
-                        self._open_handle(), ctypes.byref(options), ctypes.byref(output)
-                    )
-                )
-                self._raise_for_status(rc, "write encrypted export")
-                if output.size != len(payload) + 40 or not output.data:
-                    raise NativeCoreProtocolError(
-                        "wechatdb native encrypted export returned an invalid record."
-                    )
-                return ctypes.string_at(output.data, output.size)
-            finally:
-                self._library.wce_buffer_release(ctypes.byref(output))
 
-    def _finish_encrypted_export(self, export_handle: int) -> None:
-        with self._lock:
-            if export_handle not in self._encrypted_export_handles:
-                raise NativeCoreUnavailableError(
-                    "wechatdb native encrypted export handle is closed."
-                )
-            rc = int(
-                self._library.wce_export_encrypt_finish(
-                    self._open_handle(),
-                    ctypes.c_uint64(export_handle),
-                    ctypes.c_uint64(_operation_nonce()),
-                )
-            )
-            self._raise_for_status(rc, "finish encrypted export")
-            self._encrypted_export_handles.discard(export_handle)
 
-    def _abort_encrypted_export(self, export_handle: int) -> None:
-        with self._lock:
-            if self._closed:
-                return
-            rc = int(
-                self._library.wce_export_encrypt_abort(
-                    self._open_handle(),
-                    ctypes.c_uint64(export_handle),
-                    ctypes.c_uint64(_operation_nonce()),
-                )
-            )
-            if rc in {
-                int(NativeCoreStatus.OK),
-                int(NativeCoreStatus.NOT_FOUND),
-                int(NativeCoreStatus.LEASE_EXPIRED),
-                int(NativeCoreStatus.TAMPER_DETECTED),
-            }:
-                self._encrypted_export_handles.discard(export_handle)
-                return
-            self._raise_for_status(rc, "abort encrypted export")
 
-    def begin_decrypted_export(
-        self,
-        header: bytes | bytearray | memoryview,
-        *,
-        content_key: bytes | bytearray | memoryview,
-    ) -> NativeCoreDecryptedExportSession:
-        if not self._supports_export_decryption:
-            raise NativeCoreProtocolError(
-                "wechatdb native client does not implement the WEC1 decryption ABI."
-            )
-        parsed_header = parse_native_encrypted_export_header(bytes(header))
-        key = bytearray(content_key)
-        if len(key) != 32:
-            key[:] = b"\x00" * len(key)
-            raise ValueError("content_key must contain exactly 32 bytes")
 
-        header_buffer = (ctypes.c_uint8 * len(parsed_header.encoded)).from_buffer_copy(
-            parsed_header.encoded
-        )
-        key_buffer = (ctypes.c_uint8 * len(key)).from_buffer_copy(key)
-        options = _WceExportDecryptBeginOptions(
-            struct_size=ctypes.sizeof(_WceExportDecryptBeginOptions),
-            reserved=0,
-            header=ctypes.cast(header_buffer, ctypes.POINTER(ctypes.c_uint8)),
-            header_size=len(parsed_header.encoded),
-            content_key=ctypes.cast(key_buffer, ctypes.POINTER(ctypes.c_uint8)),
-            content_key_size=len(key),
-            operation_nonce=_operation_nonce(),
-        )
-        handle_output = ctypes.c_uint64()
-        info = _WceExportDecryptInfo(
-            struct_size=ctypes.sizeof(_WceExportDecryptInfo)
-        )
-        with self._lock:
-            export_handle = 0
-            try:
-                try:
-                    rc = int(
-                        self._library.wce_export_decrypt_begin(
-                            self._open_handle(),
-                            ctypes.byref(options),
-                            ctypes.byref(handle_output),
-                            ctypes.byref(info),
-                        )
-                    )
-                    export_handle = int(handle_output.value)
-                    self._raise_for_status(rc, "begin decrypted export")
-                finally:
-                    ctypes.memset(ctypes.addressof(key_buffer), 0, len(key))
-                    key[:] = b"\x00" * len(key)
-
-                if (
-                    not export_handle
-                    or info.reserved != 0
-                    or int(info.header_size) != len(parsed_header.encoded)
-                    or int(info.plaintext_size) != parsed_header.plaintext_size
-                    or int(info.chunk_size) != parsed_header.chunk_size
-                    or int(info.chunk_count) != parsed_header.chunk_count
-                ):
-                    raise NativeCoreProtocolError(
-                        "wechatdb native decrypted export metadata does not match the header."
-                    )
-            except BaseException:
-                if export_handle:
-                    self._decrypted_export_handles.add(export_handle)
-                    try:
-                        self._abort_decrypted_export(export_handle)
-                    except Exception:
-                        pass
-                raise
-            self._decrypted_export_handles.add(export_handle)
-        return NativeCoreDecryptedExportSession(self, export_handle, parsed_header)
-
-    def _write_decrypted_export(
-        self,
-        export_handle: int,
-        record: bytes,
-        *,
-        expected_size: int,
-    ) -> bytes:
-        payload = bytes(record)
-        if not 40 < len(payload) <= 768 * 1024 + 40:
-            raise ValueError(
-                "encrypted export records must be between 41 and 786472 bytes"
-            )
-        record_buffer = (ctypes.c_uint8 * len(payload)).from_buffer_copy(payload)
-        options = _WceExportDecryptWriteOptions(
-            struct_size=ctypes.sizeof(_WceExportDecryptWriteOptions),
-            reserved=0,
-            export_handle=export_handle,
-            operation_nonce=_operation_nonce(),
-            record=ctypes.cast(record_buffer, ctypes.POINTER(ctypes.c_uint8)),
-            record_size=len(payload),
-        )
-        output = _WceOwnedBuffer(struct_size=ctypes.sizeof(_WceOwnedBuffer))
-        with self._lock:
-            if export_handle not in self._decrypted_export_handles:
-                raise NativeCoreUnavailableError(
-                    "wechatdb native decrypted export handle is closed."
-                )
-            try:
-                rc = int(
-                    self._library.wce_export_decrypt_write(
-                        self._open_handle(), ctypes.byref(options), ctypes.byref(output)
-                    )
-                )
-                if rc != int(NativeCoreStatus.OK):
-                    try:
-                        self._abort_decrypted_export(export_handle)
-                    except Exception:
-                        self._decrypted_export_handles.discard(export_handle)
-                    self._raise_for_status(rc, "write decrypted export")
-                if output.size != expected_size or not output.data:
-                    try:
-                        self._abort_decrypted_export(export_handle)
-                    except Exception:
-                        self._decrypted_export_handles.discard(export_handle)
-                    raise NativeCoreProtocolError(
-                        "wechatdb native decrypted export returned invalid plaintext."
-                    )
-                return ctypes.string_at(output.data, output.size)
-            finally:
-                self._library.wce_buffer_release(ctypes.byref(output))
-
-    def _finish_decrypted_export(self, export_handle: int) -> None:
-        with self._lock:
-            if export_handle not in self._decrypted_export_handles:
-                raise NativeCoreUnavailableError(
-                    "wechatdb native decrypted export handle is closed."
-                )
-            rc = int(
-                self._library.wce_export_decrypt_finish(
-                    self._open_handle(),
-                    ctypes.c_uint64(export_handle),
-                    ctypes.c_uint64(_operation_nonce()),
-                )
-            )
-            self._raise_for_status(rc, "finish decrypted export")
-            self._decrypted_export_handles.discard(export_handle)
-
-    def _abort_decrypted_export(self, export_handle: int) -> None:
-        with self._lock:
-            if self._closed:
-                return
-            rc = int(
-                self._library.wce_export_decrypt_abort(
-                    self._open_handle(),
-                    ctypes.c_uint64(export_handle),
-                    ctypes.c_uint64(_operation_nonce()),
-                )
-            )
-            if rc in {
-                int(NativeCoreStatus.OK),
-                int(NativeCoreStatus.NOT_FOUND),
-                int(NativeCoreStatus.LEASE_EXPIRED),
-                int(NativeCoreStatus.TAMPER_DETECTED),
-            }:
-                self._decrypted_export_handles.discard(export_handle)
-                return
-            self._raise_for_status(rc, "abort decrypted export")
 
 
 class NativeCoreDatabase:
@@ -3509,144 +2392,8 @@ class NativeCoreExportSession:
         self.abort()
 
 
-class NativeCoreEncryptedExportSession:
-    def __init__(
-        self,
-        client: NativeCoreClient,
-        handle: int,
-        header: NativeCoreEncryptedExportHeader,
-    ) -> None:
-        self._client = client
-        self._handle = int(handle)
-        self.header = header
-        self._written = 0
-        self._next_chunk = 0
-
-    @property
-    def closed(self) -> bool:
-        return self._handle == 0
-
-    def write(self, data: bytes | bytearray | memoryview) -> bytes:
-        if not self._handle:
-            raise NativeCoreUnavailableError("wechatdb native encrypted export is closed.")
-        payload = bytes(data)
-        remaining = self.header.plaintext_size - self._written
-        expected_size = min(self.header.chunk_size, remaining)
-        if len(payload) != expected_size:
-            raise ValueError(
-                f"encrypted export chunk must contain exactly {expected_size} bytes"
-            )
-        record = self._client._write_encrypted_export(self._handle, payload)
-        index, offset, encoded_size, reserved = struct.unpack_from("<QQII", record, 0)
-        if (
-            index != self._next_chunk
-            or offset != self._written
-            or encoded_size != len(payload)
-            or reserved != 0
-        ):
-            raise NativeCoreProtocolError(
-                "wechatdb native encrypted export returned an out-of-order record."
-            )
-        self._written += len(payload)
-        self._next_chunk += 1
-        return record
-
-    def finish(self) -> None:
-        if not self._handle:
-            raise NativeCoreUnavailableError("wechatdb native encrypted export is closed.")
-        if (
-            self._written != self.header.plaintext_size
-            or self._next_chunk != self.header.chunk_count
-        ):
-            raise ValueError("encrypted export size does not match the declared size")
-        self._client._finish_encrypted_export(self._handle)
-        self._handle = 0
-
-    def abort(self) -> None:
-        handle = self._handle
-        if not handle:
-            return
-        self._handle = 0
-        self._client._abort_encrypted_export(handle)
-
-    def __enter__(self) -> NativeCoreEncryptedExportSession:
-        return self
-
-    def __exit__(self, _exc_type: Any, _exc: Any, _traceback: Any) -> None:
-        self.abort()
 
 
-class NativeCoreDecryptedExportSession:
-    def __init__(
-        self,
-        client: NativeCoreClient,
-        handle: int,
-        header: NativeCoreEncryptedExportHeader,
-    ) -> None:
-        self._client = client
-        self._handle = int(handle)
-        self.header = header
-        self._read = 0
-        self._next_chunk = 0
-
-    @property
-    def closed(self) -> bool:
-        return self._handle == 0
-
-    def write(self, record: bytes | bytearray | memoryview) -> bytes:
-        if not self._handle:
-            raise NativeCoreUnavailableError("wechatdb native decrypted export is closed.")
-        payload = bytes(record)
-        remaining = self.header.plaintext_size - self._read
-        expected_size = min(self.header.chunk_size, remaining)
-        if expected_size <= 0 or len(payload) != expected_size + 40:
-            raise NativeCoreProtocolError(
-                "encrypted export record size does not match the header."
-            )
-        index, offset, encoded_size, reserved = struct.unpack_from("<QQII", payload, 0)
-        if (
-            index != self._next_chunk
-            or offset != self._read
-            or encoded_size != expected_size
-            or reserved != 0
-        ):
-            raise NativeCoreProtocolError(
-                "encrypted export record order does not match the header."
-            )
-        try:
-            plaintext = self._client._write_decrypted_export(
-                self._handle, payload, expected_size=expected_size
-            )
-        except BaseException:
-            self._handle = 0
-            raise
-        self._read += len(plaintext)
-        self._next_chunk += 1
-        return plaintext
-
-    def finish(self) -> None:
-        if not self._handle:
-            raise NativeCoreUnavailableError("wechatdb native decrypted export is closed.")
-        if (
-            self._read != self.header.plaintext_size
-            or self._next_chunk != self.header.chunk_count
-        ):
-            raise ValueError("decrypted export size does not match the header")
-        self._client._finish_decrypted_export(self._handle)
-        self._handle = 0
-
-    def abort(self) -> None:
-        handle = self._handle
-        if not handle:
-            return
-        self._handle = 0
-        self._client._abort_decrypted_export(handle)
-
-    def __enter__(self) -> NativeCoreDecryptedExportSession:
-        return self
-
-    def __exit__(self, _exc_type: Any, _exc: Any, _traceback: Any) -> None:
-        self.abort()
 
 
 _singleton_lock = threading.RLock()
@@ -3722,12 +2469,9 @@ __all__ = [
     "NativeCoreDatabase",
     "NativeCoreDatabaseAccess",
     "NativeCoreDatabaseKeyMode",
-    "NativeCoreDecryptedExportSession",
     "NativeCoreDeviceAssurance",
     "NativeCoreDeviceProof",
     "NativeCoreError",
-    "NativeCoreEncryptedExportHeader",
-    "NativeCoreEncryptedExportSession",
     "NativeCoreExportSession",
     "NativeCoreFeature",
     "NativeCoreLicenseState",
@@ -3746,6 +2490,5 @@ __all__ = [
     "get_native_core_client",
     "native_core_mode",
     "parse_native_query_page",
-    "parse_native_encrypted_export_header",
     "resolve_native_core_library",
 ]

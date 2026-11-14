@@ -6,9 +6,6 @@ const {
   nativeCoreArtifactNames,
   nativeCoreProductionManifestErrors,
 } = require("./build-backend.cjs");
-const {
-  assertWindowsNativeAsrCapability,
-} = require("../src/windows-native-asr-capability.cjs");
 
 const desktopRoot = path.resolve(__dirname, "..");
 const LEGACY_WCDB_PATHS = [
@@ -183,7 +180,7 @@ function validatePackagedBackend({
     );
   }
   if (platform === "win32") {
-    assertWindowsNativeAsrCapability({ nativeDir, manifest });
+
   }
   return { backendDir, manifest, nativeDir, platform };
 }

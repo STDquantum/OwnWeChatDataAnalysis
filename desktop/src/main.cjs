@@ -43,16 +43,7 @@ const {
   resolveBackendStartupTimeoutMs,
   shouldRetryBackendOnDifferentPort,
 } = require("./backend-startup.cjs");
-const { applyNativeCoreRuntimePolicy } = require("./native-core-runtime.cjs");
 const { loadWithRedirect, resolveDesktopUiUrl } = require("./renderer-startup.cjs");
-const {
-  ENV_INTEGRITY_NATIVE_PATH,
-  ENV_MACOS_DB_KEY_BUNDLE,
-  ENV_SOURCE_NATIVE_CORE_DIR,
-  applySourceRuntimeEnvironment,
-  ensureSourceNativeCore,
-} = require("./source-native-core-bootstrap.cjs");
-const { resolveNativeCoreRuntimeDir } = require("./native-core-path.cjs");
 const {
   configurePrivatePkiUpdateVerification,
   resolvePrivatePkiRuntime,
@@ -1983,49 +1974,6 @@ function getFfmpegPath() {
   }
 }
 
-function getNativeCoreRuntimeDir(env = process.env) {
-  // dev.cjs performs this preflight before spawning the frontend. Keep this
-  // fallback for direct `electron .` and dev:static source launches.
-  if (
-    !app.isPackaged &&
-    (
-      (
-        process.platform === "darwin" &&
-        (
-          !String(env[ENV_SOURCE_NATIVE_CORE_DIR] || "").trim() ||
-          !String(env[ENV_MACOS_DB_KEY_BUNDLE] || "").trim() ||
-          !String(env[ENV_INTEGRITY_NATIVE_PATH] || "").trim()
-        )
-      ) ||
-      (
-        process.platform === "win32" &&
-        !String(env[ENV_SOURCE_NATIVE_CORE_DIR] || "").trim()
-      )
-    )
-  ) {
-    const sourceNativeCore = ensureSourceNativeCore({ env });
-    applySourceRuntimeEnvironment(env, sourceNativeCore);
-  }
-  return resolveNativeCoreRuntimeDir({
-    env,
-    isPackaged: app.isPackaged,
-    repoRoot: repoRoot(),
-    resourcesPath: process.resourcesPath,
-  });
-}
-
-function configureNativeCoreRuntime(env) {
-  const policy = applyNativeCoreRuntimePolicy(env, {
-    isPackaged: app.isPackaged,
-    nativeDir: getNativeCoreRuntimeDir(env),
-    platform: process.platform,
-  });
-  logMain(
-    `[native-core] mode=${policy.mode} source=${policy.reason} artifacts=${policy.artifactState} packaged=${app.isPackaged}`
-  );
-  return policy;
-}
-
 function clearLegacyWcdbEnvironment(targetEnv = process.env) {
   const names = [
     "WECHAT_TOOL_WCDB_SIDECAR",
@@ -2057,6 +2005,8 @@ function startBackend() {
   const resolvedOutputPath = resolveOutputDir() || getDefaultOutputDir() || path.join(resolvedDataPath, "output");
   const env = {
     ...process.env,
+    WCE_FREE_BACKEND: "1",
+    WCE_FREE_DECRYPT: "1",
     WECHAT_TOOL_DESKTOP_PARENT_PID: String(process.pid),
     WECHAT_TOOL_HOST: getBackendBindHost(),
     WECHAT_TOOL_PORT: String(getBackendPort()),
@@ -2073,7 +2023,6 @@ function startBackend() {
   // Never turn the backend (or the Electron main process) globally into Node.
   // Python scopes this flag to the single WASM helper subprocess.
   delete env.ELECTRON_RUN_AS_NODE;
-  configureNativeCoreRuntime(env);
   clearLegacyWcdbEnvironment(env);
   logMain(
     `[main] startBackend packaged=${app.isPackaged} port=${env.WECHAT_TOOL_PORT} dataDir=${env.WECHAT_TOOL_DATA_DIR} outputDir=${env.WECHAT_TOOL_OUTPUT_DIR}`

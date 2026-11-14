@@ -432,7 +432,7 @@ def _delete_voice_transcript_cache_unlocked(
         "account": account_path.name,
         "deletedRows": deleted_rows,
         "deletedMessages": deleted_messages,
-        "nativeDeleted": 0,
+
     }
 
 
@@ -541,7 +541,7 @@ def _delete_all_voice_transcript_caches_with_accounts() -> tuple[dict[str, Any],
         "deletedMessages": deleted_messages,
         "accountsScanned": accounts_scanned,
         "accountsChanged": accounts_changed,
-        "nativeDeleted": 0,
+
     }
     if failures:
         result["failures"] = failures
@@ -1258,217 +1258,10 @@ def list_voice_server_ids(
             errors.extend(realtime_errors)
     return sorted(ids)
 
-def list_native_voice_transcripts(
-    account_dir: Path,
-    *,
-    cancel_event: Optional[threading.Event] = None,
-    errors: Optional[list[str]] = None,
-    voice_server_ids: Optional[set[int]] = None,
-    target_server_id: Optional[int] = None,
-) -> dict[int, str]:
-    """Read completed WeChat-native transcripts keyed by server ID."""
-
-    from .chat_helpers import _extract_voice_transcript_from_packed_info
-
-    result: dict[int, str] = {}
-    account_path = Path(account_dir)
-    target_id = int(target_server_id or 0)
-    local_errors: list[str] = []
-    local_successes = 0
-    for db_path in _numbered_db_shards(account_path, "message"):
-        if cancel_event is not None and cancel_event.is_set():
-            break
-        conn: Optional[sqlite3.Connection] = None
-        try:
-            conn = sqlite3.connect(str(db_path))
-            tables = [
-                str(row[0])
-                for row in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'Msg_%'"
-                )
-            ]
-            for table in tables:
-                if cancel_event is not None and cancel_event.is_set():
-                    break
-                quoted = '"' + table.replace('"', '""') + '"'
-                try:
-                    target_where = " AND server_id = ?" if target_id > 0 else ""
-                    target_params = (target_id,) if target_id > 0 else ()
-                    try:
-                        rows = conn.execute(
-                            f"SELECT server_id, packed_info_data FROM {quoted} "
-                            "WHERE local_type = 34 AND server_id > 0"
-                            + target_where,
-                            target_params,
-                        )
-                    except sqlite3.OperationalError:
-                        rows = conn.execute(
-                            f"SELECT server_id, NULL AS packed_info_data FROM {quoted} "
-                            "WHERE local_type = 34 AND server_id > 0"
-                            + target_where,
-                            target_params,
-                        )
-                    for server_id, packed_info in rows:
-                        sid = int(server_id or 0)
-                        if sid <= 0:
-                            continue
-                        if voice_server_ids is not None:
-                            voice_server_ids.add(sid)
-                        if sid in result or packed_info is None:
-                            continue
-                        text = _extract_voice_transcript_from_packed_info(packed_info)
-                        if text:
-                            result[sid] = text
-                except Exception as exc:
-                    local_errors.append(f"{db_path.name}/{table}: {type(exc).__name__}")
-                    continue
-            local_successes += 1
-        except Exception as exc:
-            local_errors.append(f"{db_path.name}: {type(exc).__name__}")
-        finally:
-            if conn is not None:
-                conn.close()
-    if target_id > 0 and target_id in result:
-        return result
-    realtime_errors: list[str] = []
-    from .account_source_policy import account_prefers_decrypted_snapshot
-
-    if not account_prefers_decrypted_snapshot(account_path):
-        for server_id, text in _list_realtime_native_voice_transcripts(
-            account_path,
-            cancel_event=cancel_event,
-            errors=realtime_errors,
-            voice_server_ids=voice_server_ids,
-            target_server_id=target_id if target_id > 0 else None,
-        ).items():
-            result.setdefault(server_id, text)
-    if errors is not None:
-        errors.extend(local_errors)
-        if local_successes == 0:
-            errors.extend(realtime_errors)
-    return result
 
 
-def _list_realtime_native_voice_transcripts(
-    account_dir: Path,
-    *,
-    cancel_event: Optional[threading.Event] = None,
-    errors: Optional[list[str]] = None,
-    voice_server_ids: Optional[set[int]] = None,
-    target_server_id: Optional[int] = None,
-) -> dict[int, str]:
-    """Best-effort native transcript lookup for direct/realtime WCDB mode."""
-
-    from .chat_helpers import _extract_voice_transcript_from_packed_info
-
-    result: dict[int, str] = {}
-    target_id = int(target_server_id or 0)
-    try:
-        from .wcdb_realtime import WCDB_REALTIME, exec_query as _wcdb_exec_query
-
-        realtime = WCDB_REALTIME.ensure_connected(Path(account_dir))
-        message_dir = Path(realtime.db_storage_dir) / "message"
-        for db_path in _numbered_db_shards(message_dir, "message"):
-            if cancel_event is not None and cancel_event.is_set():
-                break
-            try:
-                with realtime.lock:
-                    table_rows = _wcdb_exec_query(
-                        realtime.handle,
-                        kind="message",
-                        path=str(db_path),
-                        sql="SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'Msg_%'",
-                    )
-            except Exception as exc:
-                if errors is not None:
-                    errors.append(f"{db_path.name}: {type(exc).__name__}")
-                continue
-            for table_row in table_rows or []:
-                if cancel_event is not None and cancel_event.is_set():
-                    break
-                if not isinstance(table_row, dict):
-                    continue
-                table = str(
-                    next(
-                        (value for key, value in table_row.items() if str(key).lower() == "name"),
-                        "",
-                    )
-                    or ""
-                ).strip()
-                if not table.lower().startswith("msg_"):
-                    continue
-                quoted = '"' + table.replace('"', '""') + '"'
-                try:
-                    with realtime.lock:
-                        try:
-                            target_where = f" AND server_id = {target_id}" if target_id > 0 else ""
-                            rows = _wcdb_exec_query(
-                                realtime.handle,
-                                kind="message",
-                                path=str(db_path),
-                                sql=(
-                                    f"SELECT server_id, packed_info_data FROM {quoted} "
-                                    "WHERE local_type = 34 AND server_id > 0"
-                                    + target_where
-                                ),
-                            )
-                        except Exception:
-                            rows = _wcdb_exec_query(
-                                realtime.handle,
-                                kind="message",
-                                path=str(db_path),
-                                sql=(
-                                    f"SELECT server_id, NULL AS packed_info_data FROM {quoted} "
-                                    "WHERE local_type = 34 AND server_id > 0"
-                                    + target_where
-                                ),
-                            )
-                except Exception as exc:
-                    if errors is not None:
-                        errors.append(f"{db_path.name}/{table}: {type(exc).__name__}")
-                    continue
-                for row in rows or []:
-                    if not isinstance(row, dict):
-                        continue
-                    values = {str(key).lower(): value for key, value in row.items()}
-                    try:
-                        server_id = int(values.get("server_id") or 0)
-                    except Exception:
-                        continue
-                    if server_id <= 0 or server_id in result:
-                        continue
-                    if voice_server_ids is not None:
-                        voice_server_ids.add(server_id)
-                    if values.get("packed_info_data") is None:
-                        continue
-                    text = _extract_voice_transcript_from_packed_info(values.get("packed_info_data"))
-                    if text:
-                        result[server_id] = text
-    except Exception as exc:
-        if errors is not None:
-            errors.append(f"realtime message: {type(exc).__name__}")
-    return result
 
 
-def lookup_native_voice_transcript(
-    account_dir: Path,
-    server_id: int,
-    *,
-    errors: Optional[list[str]] = None,
-) -> str:
-    """Read one completed WeChat-native transcript without triggering recognition."""
-
-    target_id = int(server_id or 0)
-    if target_id <= 0:
-        return ""
-    return str(
-        list_native_voice_transcripts(
-            account_dir,
-            errors=errors,
-            target_server_id=target_id,
-        ).get(target_id)
-        or ""
-    ).strip()
 
 
 class VoiceTranscriptionService:
@@ -2970,12 +2763,8 @@ class VoiceTranscriptionBatchManager:
         account_dir: Path,
         force: bool = False,
         concurrency: Optional[int] = None,
-        engine: str = "local",
     ) -> dict[str, Any]:
         account_name = str(account or Path(account_dir).name or "").strip()
-        engine_name = str(engine or "local").strip().lower()
-        if engine_name not in {"local", "wechat-native"}:
-            raise VoiceTranscriptionError("invalid_engine", "不支持的批量转写方式。")
         service_lease: Optional[_VoiceTranscriptionServiceLease] = None
         activity_key = ""
         service: Optional[VoiceTranscriptionService] = None
@@ -2992,49 +2781,38 @@ class VoiceTranscriptionBatchManager:
                     "batch_busy",
                     "已有其他账号正在批量转写，请等待其完成或先取消。",
                 )
-            if engine_name == "local":
-                if self._uses_global_service:
-                    service_lease = acquire_voice_transcription_service_lease()
-                    service = service_lease.service
-                else:
-                    service = self._service_getter()
-                    activity_key = acquire_voice_model_activity(service.config.model)
-                try:
-                    service.ensure_available()
-                    cache_generation = capture_voice_transcript_cache_generation()
-                    requested_concurrency, effective_concurrency = resolve_voice_transcription_batch_concurrency(
-                        concurrency,
-                        service.config,
-                    )
-                except Exception:
-                    if service_lease is not None:
-                        service_lease.release()
-                    else:
-                        release_voice_model_activity(activity_key)
-                    raise
+            if self._uses_global_service:
+                service_lease = acquire_voice_transcription_service_lease()
+                service = service_lease.service
             else:
-                from .native_core_voice_asr import native_core_voice_asr_status
-
-                native_status = native_core_voice_asr_status(Path(account_dir))
-                if not native_status.get("available"):
-                    reason = str(native_status.get("reason") or "bridge_unavailable")
-                    raise VoiceTranscriptionError(
-                        "native_not_ready",
-                        f"微信原生语音转文字当前不可用（{reason}）。",
-                    )
+                service = self._service_getter()
+                activity_key = acquire_voice_model_activity(service.config.model)
+            try:
+                service.ensure_available()
+                cache_generation = capture_voice_transcript_cache_generation()
+                requested_concurrency, effective_concurrency = resolve_voice_transcription_batch_concurrency(
+                    concurrency,
+                    service.config,
+                )
+            except Exception:
+                if service_lease is not None:
+                    service_lease.release()
+                else:
+                    release_voice_model_activity(activity_key)
+                raise
             job_id = f"voice-batch-{uuid.uuid4().hex}"
             job = {
                 "jobId": job_id,
                 "account": account_name,
-                "engine": engine_name,
-                "model": _public_model_name(service.config.model) if service is not None else "wechat-native",
+                "engine": "local",
+                "model": _public_model_name(service.config.model),
                 "requestedConcurrency": requested_concurrency,
-                "concurrency": effective_concurrency if engine_name == "local" else 1,
+                "concurrency": effective_concurrency,
                 "status": "queued",
                 "total": 0,
                 "completed": 0,
                 "success": 0,
-                "native": 0,
+
                 "cached": 0,
                 "failed": 0,
                 "percent": 0,
@@ -3064,13 +2842,6 @@ class VoiceTranscriptionBatchManager:
             name=f"voice-batch-{account_name}",
             daemon=True,
         )
-        if engine_name == "wechat-native":
-            thread = threading.Thread(
-                target=self._run_native,
-                args=(job_id, Path(account_dir)),
-                name=f"voice-native-batch-{account_name}",
-                daemon=True,
-            )
         try:
             thread.start()
         except Exception:
@@ -3114,14 +2885,11 @@ class VoiceTranscriptionBatchManager:
         account_dir: Path,
         server_id: int,
         force: bool,
-        native: set[int],
         cancel_event: threading.Event,
         cache_generation: int,
     ) -> dict[str, Any]:
         if cancel_event.is_set():
             raise _VoiceTranscriptionCancelled()
-        if server_id in native:
-            return {"success": 1, "native": 1, "cached": 0, "failed": 0, "error": ""}
         try:
             result = service.transcribe_voice(
                 account_dir=account_dir,
@@ -3132,7 +2900,7 @@ class VoiceTranscriptionBatchManager:
             )
             return {
                 "success": 1,
-                "native": 0,
+
                 "cached": 1 if result.get("cached") else 0,
                 "failed": 0,
                 "error": "",
@@ -3142,7 +2910,7 @@ class VoiceTranscriptionBatchManager:
         except Exception as exc:
             return {
                 "success": 0,
-                "native": 0,
+
                 "cached": 0,
                 "failed": 1,
                 "error": exc.user_message if isinstance(exc, VoiceTranscriptionError) else str(exc),
@@ -3159,7 +2927,6 @@ class VoiceTranscriptionBatchManager:
             job = self._jobs[job_id]
             job["completed"] = int(job["completed"]) + 1
             job["success"] = int(job["success"]) + int(outcome.get("success") or 0)
-            job["native"] = int(job["native"]) + int(outcome.get("native") or 0)
             job["cached"] = int(job["cached"]) + int(outcome.get("cached") or 0)
             job["failed"] = int(job["failed"]) + int(outcome.get("failed") or 0)
             job["percent"] = min(99, int(job["completed"]) * 100 // total) if total else 100
@@ -3167,143 +2934,7 @@ class VoiceTranscriptionBatchManager:
             if outcome.get("error"):
                 job["error"] = str(outcome["error"])
 
-    @staticmethod
-    def _transcribe_native_batch_item(
-        *,
-        account_dir: Path,
-        target: Any,
-        cancel_event: threading.Event,
-    ) -> dict[str, Any]:
-        from .native_voice_transcription import (
-            NativeVoiceTriggerError,
-            _dispatch_resolved_native_voice_transcription,
-            lookup_native_voice_transcript_cache,
-        )
 
-        if cancel_event.is_set():
-            raise _VoiceTranscriptionCancelled()
-        if has_voice_transcript_cache(account_dir, int(target.server_id)):
-            return {"success": 1, "native": 0, "cached": 1, "failed": 0, "error": ""}
-
-        deadline = time.monotonic() + 115.0
-        while not cancel_event.is_set() and time.monotonic() < deadline:
-            try:
-                result = _dispatch_resolved_native_voice_transcription(
-                    account_dir=account_dir,
-                    conversation=target.conversation,
-                    server_id=int(target.server_id),
-                    local_id=int(target.local_id),
-                    existing_text=str(target.text or ""),
-                )
-            except NativeVoiceTriggerError as exc:
-                if exc.code == "native_transport_busy":
-                    time.sleep(1.0)
-                    continue
-                return {"success": 0, "native": 0, "cached": 0, "failed": 1, "error": exc.user_message}
-
-            if str(result.get("status") or "") == "success":
-                return {"success": 1, "native": 1, "cached": 0, "failed": 0, "error": ""}
-            request_id = str(result.get("requestId") or "")
-            if not request_id:
-                return {
-                    "success": 0,
-                    "native": 0,
-                    "cached": 0,
-                    "failed": 1,
-                    "error": "微信原生语音转文字未返回任务编号。",
-                }
-            while not cancel_event.is_set() and time.monotonic() < deadline:
-                try:
-                    entry = lookup_native_voice_transcript_cache(
-                        account_dir,
-                        int(target.server_id),
-                        conversation=target.conversation,
-                        local_id=int(target.local_id),
-                        request_id=request_id,
-                        strict=True,
-                    )
-                except NativeVoiceTriggerError as exc:
-                    return {"success": 0, "native": 0, "cached": 0, "failed": 1, "error": exc.user_message}
-                if entry is not None and entry.status == "success" and entry.text:
-                    return {"success": 1, "native": 1, "cached": 0, "failed": 0, "error": ""}
-                if entry is not None and entry.status == "error":
-                    return {
-                        "success": 0,
-                        "native": 0,
-                        "cached": 0,
-                        "failed": 1,
-                        "error": entry.error_message or "微信原生语音转文字失败。",
-                    }
-                time.sleep(1.0)
-            break
-        if cancel_event.is_set():
-            raise _VoiceTranscriptionCancelled()
-        return {
-            "success": 0,
-            "native": 0,
-            "cached": 0,
-            "failed": 1,
-            "error": "等待微信原生语音转文字结果超时。",
-        }
-
-    def _run_native(self, job_id: str, account_dir: Path) -> None:
-        from .native_voice_transcription import list_native_voice_batch_targets
-
-        self._update(job_id, status="running", startedAt=time.time(), stage="scan")
-        try:
-            cancel_event = self._cancel_events[job_id]
-            scan_errors: list[str] = []
-            targets = list_native_voice_batch_targets(
-                account_dir,
-                cancel_event=cancel_event,
-                errors=scan_errors,
-            )
-            if cancel_event.is_set():
-                self._update(job_id, status="cancelled", currentServerId="", finishedAt=time.time())
-                return
-            if scan_errors:
-                self._update(
-                    job_id,
-                    warning=f"有 {len(set(scan_errors))} 个数据库范围未能完整扫描，结果可能不完整。",
-                    scanWarningCount=len(set(scan_errors)),
-                )
-            self._update(
-                job_id,
-                total=len(targets),
-                concurrency=1,
-                percent=100 if not targets else 0,
-                stage="transcribe",
-            )
-            if not targets:
-                self._update(job_id, status="done", currentServerId="", finishedAt=time.time())
-                return
-            for target in targets:
-                if cancel_event.is_set():
-                    break
-                self._update(job_id, currentServerId=str(target.server_id))
-                try:
-                    outcome = self._transcribe_native_batch_item(
-                        account_dir=account_dir,
-                        target=target,
-                        cancel_event=cancel_event,
-                    )
-                except _VoiceTranscriptionCancelled:
-                    break
-                self._record_batch_result(job_id, int(target.server_id), outcome, len(targets))
-            if cancel_event.is_set():
-                self._update(job_id, status="cancelled", currentServerId="", finishedAt=time.time())
-            else:
-                self._update(job_id, status="done", percent=100, currentServerId="", finishedAt=time.time())
-        except _VoiceTranscriptionCancelled:
-            self._update(job_id, status="cancelled", currentServerId="", finishedAt=time.time())
-        except Exception as exc:
-            self._update(
-                job_id,
-                status="error",
-                currentServerId="",
-                error=f"微信原生批量转写失败：{type(exc).__name__}",
-                finishedAt=time.time(),
-            )
 
     def _run(
         self,
@@ -3328,16 +2959,6 @@ class VoiceTranscriptionBatchManager:
             if cancel_event.is_set():
                 self._update(job_id, status="cancelled", currentServerId="", finishedAt=time.time())
                 return
-            message_voice_ids: set[int] = set()
-            native = list_native_voice_transcripts(
-                account_dir,
-                cancel_event=cancel_event,
-                errors=scan_errors,
-                voice_server_ids=message_voice_ids,
-            )
-            if cancel_event.is_set():
-                self._update(job_id, status="cancelled", currentServerId="", finishedAt=time.time())
-                return
             scan_errors = list(dict.fromkeys(scan_errors))
             if scan_errors:
                 self._update(
@@ -3345,7 +2966,7 @@ class VoiceTranscriptionBatchManager:
                     warning=f"有 {len(scan_errors)} 个数据库范围未能完整扫描，结果可能不完整。",
                     scanWarningCount=len(scan_errors),
                 )
-            server_ids = sorted(set(server_ids).union(message_voice_ids).union(native))
+            server_ids = sorted(set(server_ids))
             total = len(server_ids)
             concurrency = min(concurrency, total) if total else 0
             self._update(
@@ -3394,7 +3015,6 @@ class VoiceTranscriptionBatchManager:
                                 account_dir=account_dir,
                                 server_id=server_id,
                                 force=force,
-                                native=native,
                                 cancel_event=cancel_event,
                                 cache_generation=cache_generation,
                             )

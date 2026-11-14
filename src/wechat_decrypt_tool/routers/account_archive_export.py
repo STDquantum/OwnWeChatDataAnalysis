@@ -12,15 +12,10 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field
 
 from ..chat_helpers import _resolve_account_dir
 from ..export_integrity import IntegrityZipWriter, write_zip_integrity_sidecars
-from ..native_core_export import (
-    decode_export_content_key,
-    encrypt_export_file_and_remove_source,
-    erase_export_content_key,
-)
 from ..native_core_telemetry import record_product_event
 from ..path_fix import PathFixRoute
 
@@ -33,11 +28,6 @@ class AccountArchiveExportRequest(BaseModel):
     include_databases: bool = Field(True, description="Whether to include decrypted database files.")
     include_resources: bool = Field(True, description="Whether to include resource folders.")
     file_name: Optional[str] = Field(None, description="Optional zip file name, with or without .zip.")
-    encrypt: bool = Field(False, description="Encrypt the completed archive as a WEC1 file.")
-    content_key_base64: Optional[SecretStr] = Field(
-        None,
-        description="Base64-encoded 32-byte WEC1 content key; used only when encrypt=true.",
-    )
 
 
 class AccountArchiveCancelled(Exception):
@@ -72,8 +62,6 @@ class AccountArchiveExportJob:
     created_at: int = field(default_factory=lambda: int(time.time()))
     updated_at: int = field(default_factory=lambda: int(time.time()))
     cancel_requested: bool = False
-    encrypted: bool = False
-    content_key: Optional[bytearray] = field(default=None, repr=False)
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -93,7 +81,6 @@ class AccountArchiveExportJob:
             "createdAt": int(self.created_at or 0),
             "updatedAt": int(self.updated_at or 0),
             "cancelRequested": bool(self.cancel_requested),
-            "encrypted": bool(self.encrypted),
         }
 
 
@@ -354,7 +341,7 @@ def _run_account_archive_export(export_id: str, payload: dict[str, Any]) -> None
         fallback_name = f"wechat_archive_{_safe_file_name(account_name, 'account')}_{stamp}.zip"
         zip_name = _normalize_zip_name(payload.get("file_name"), fallback_name)
         zip_path = (output_dir / zip_name).resolve()
-        final_path = zip_path.with_name(zip_path.name + ".wec") if job.content_key is not None else zip_path
+        final_path = zip_path
         tmp_path = zip_path.with_suffix(zip_path.suffix + ".tmp")
 
         _update_job(
@@ -454,15 +441,7 @@ def _run_account_archive_export(export_id: str, payload: dict[str, Any]) -> None
         _update_job(export_id, progress=97, message="Finalizing ZIP archive...", detail="Moving archive to target folder.")
         if final_path.exists():
             final_path.unlink()
-        if job.content_key is not None:
-            encrypt_export_file_and_remove_source(
-                tmp_path,
-                final_path,
-                export_id=export_id,
-                content_key=job.content_key,
-            )
-        else:
-            shutil.move(str(tmp_path), str(final_path))
+        shutil.move(str(tmp_path), str(final_path))
 
         _update_job(
             export_id,
@@ -493,9 +472,6 @@ def _run_account_archive_export(export_id: str, payload: dict[str, Any]) -> None
             pass
         _update_job(export_id, status="error", error=str(exc), message="Export failed.", detail="")
         record_product_event("export_failed")
-    finally:
-        erase_export_content_key(job.content_key)
-        job.content_key = None
 
 
 @router.post("/api/account/archive_export", summary="Create account archive export job")
@@ -503,13 +479,6 @@ async def export_account_archive(req: AccountArchiveExportRequest):
     if not req.include_databases and not req.include_resources:
         raise HTTPException(status_code=400, detail="Please select at least one export option.")
 
-    try:
-        content_key = decode_export_content_key(
-            req.content_key_base64.get_secret_value() if req.content_key_base64 else None,
-            enabled=bool(req.encrypt),
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     payload = {
         "account": req.account,
@@ -521,8 +490,6 @@ async def export_account_archive(req: AccountArchiveExportRequest):
     export_id = uuid.uuid4().hex
     job = AccountArchiveExportJob(
         export_id=export_id,
-        encrypted=bool(req.encrypt),
-        content_key=content_key,
     )
     with _JOBS_LOCK:
         _JOBS[export_id] = job
@@ -533,7 +500,6 @@ async def export_account_archive(req: AccountArchiveExportRequest):
     except Exception:
         with _JOBS_LOCK:
             _JOBS.pop(export_id, None)
-        erase_export_content_key(content_key)
         raise
     return {"status": "success", "job": job.to_public_dict()}
 
@@ -550,11 +516,11 @@ async def download_account_archive(export_id: str):
     zip_path = Path(job.zip_path)
     if not zip_path.exists() or not zip_path.is_file():
         raise HTTPException(status_code=404, detail="Export file not found.")
-    if zip_path.suffix.lower() not in {".zip", ".wec"}:
+    if zip_path.suffix.lower() not in {".zip"}:
         raise HTTPException(status_code=400, detail="Invalid export file.")
     return FileResponse(
         str(zip_path),
-        media_type="application/octet-stream" if zip_path.suffix.lower() == ".wec" else "application/zip",
+        media_type="application/zip",
         filename=zip_path.name,
     )
 

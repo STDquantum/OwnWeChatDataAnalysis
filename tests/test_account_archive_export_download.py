@@ -60,7 +60,6 @@ def test_unfinished_job_is_not_downloadable(client, register_job, tmp_path, stat
     ("file_name", "media_type"),
     [
         ("wechat_archive_account.zip", "application/zip"),
-        ("wechat_archive_account.zip.wec", "application/octet-stream"),
     ],
 )
 def test_finished_job_serves_its_own_file(client, register_job, tmp_path, file_name, media_type):

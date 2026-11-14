@@ -6,9 +6,9 @@
 
 面向微信短语音，提供低配 CPU、主流 CPU、NVIDIA GPU 三档能力。新增 Zipformer 和 Qwen3-ASR，同时保留实测表现突出的 Whisper Turbo；用户已选模型不自动更换。
 
-初版“所有档位换新”的方案经实测后调整：低配主推 Zipformer CTC，主流 CPU 增加 Qwen ONNX，GPU 将速度优先和质量优先分开。Transducer 在本次样本上比 CTC 更慢、与微信转写的差异更多，暂不单列为更高档。Qwen 0.6B 的 CPU/GPU 版本属于不同运行配置。
+初版“所有档位换新”的方案经实测后调整：低配主推 Zipformer CTC，主流 CPU 增加 Qwen ONNX，GPU 将速度优先和质量优先分开。Transducer 在本次样本上比 CTC 更慢、与参考转写的差异更多，暂不单列为更高档。Qwen 0.6B 的 CPU/GPU 版本属于不同运行配置。
 
-已确认的本机取舍：CTC 约 2.74 秒处理 202.54 秒语音；Qwen CPU 约 61.59 秒，比 Medium CPU 快约 2.66 倍，但峰值进程内存约 3.65 GiB；GPU Turbo 约 7.87 秒，Qwen 0.6B 约 38.57 秒，因此 Qwen 不能直接接替 Turbo 的极速定位。差异率只代表与微信机器转写的一致程度。
+已确认的本机取舍：CTC 约 2.74 秒处理 202.54 秒语音；Qwen CPU 约 61.59 秒，比 Medium CPU 快约 2.66 倍，但峰值进程内存约 3.65 GiB；GPU Turbo 约 7.87 秒，Qwen 0.6B 约 38.57 秒，因此 Qwen 不能直接接替 Turbo 的极速定位。差异率只代表与参考转写的一致程度。
 
 所有硬件建议都是待验收目标，不是已验证的最低配置。权重文件大小不等于运行内存，量化位数也不代表整条推理链都采用该精度。
 

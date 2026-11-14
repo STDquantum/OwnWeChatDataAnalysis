@@ -11,13 +11,6 @@ const {
   resolveNativeCoreArtifacts,
   stageNativeCoreArtifacts,
 } = require("../scripts/build-backend.cjs");
-const {
-  WINDOWS_NATIVE_ASR_ABI_VERSION,
-  WINDOWS_NATIVE_ASR_AUTHORIZATION,
-  WINDOWS_NATIVE_ASR_EXPORTS,
-  WINDOWS_NATIVE_ASR_FEATURE_BIT,
-  WINDOWS_NATIVE_ASR_TARGET,
-} = require("../src/windows-native-asr-capability.cjs");
 const { buildWindowsPeWithExports } = require("./pe-export-fixture.cjs");
 
 const BUILD_ISSUED_AT_UNIX = Math.floor(Date.now() / 1000) - 60;
@@ -47,10 +40,9 @@ const PRODUCTION_MANIFEST = Object.freeze({
   securityCheckpointSetId: "WCE-AI-CHECKPOINT-SET-V3",
   securityCheckpointCount: 7,
   securityCheckpointSetSha256: "bb".repeat(32),
-  nativeAsrAbiVersion: WINDOWS_NATIVE_ASR_ABI_VERSION,
-  nativeAsrAuthorization: WINDOWS_NATIVE_ASR_AUTHORIZATION,
-  nativeAsrFeatureBit: WINDOWS_NATIVE_ASR_FEATURE_BIT,
-  nativeAsrTarget: WINDOWS_NATIVE_ASR_TARGET,
+
+
+
 });
 
 const DEVELOPMENT_MANIFEST = Object.freeze({
@@ -73,10 +65,9 @@ const DEVELOPMENT_MANIFEST = Object.freeze({
   securityCheckpointSetId: "WCE-AI-CHECKPOINT-SET-V3",
   securityCheckpointCount: 7,
   securityCheckpointSetSha256: "bb".repeat(32),
-  nativeAsrAbiVersion: 0,
-  nativeAsrAuthorization: "none",
-  nativeAsrFeatureBit: 0,
-  nativeAsrTarget: { wechatVersion: "", weixinSha256: "" },
+
+
+
 });
 
 const MACOS_DEVELOPMENT_MANIFEST = Object.freeze({
@@ -118,7 +109,7 @@ function writeArtifactSet(
   root,
   platform,
   manifest,
-  { clientExports = WINDOWS_NATIVE_ASR_EXPORTS, omit = [] } = {}
+  { clientExports = ["wce_client_abi_version"], omit = [] } = {}
 ) {
   fs.mkdirSync(root, { recursive: true });
   for (const name of nativeCoreArtifactNames(platform)) {
@@ -152,48 +143,7 @@ test("artifact names are platform-specific and complete", () => {
   assert.deepEqual(nativeCoreArtifactNames("linux"), []);
 });
 
-test("runtime staging filters checked-out native and legacy WCDB files", () => {
-  const root = makeTempDir();
-  const source = path.join(root, "source");
-  const destination = path.join(root, "stage");
-  fs.mkdirSync(path.join(source, "nested"), { recursive: true });
-  fs.mkdirSync(path.join(source, "__pycache__"), { recursive: true });
-  fs.writeFileSync(path.join(source, "ordinary.dll"), "ordinary");
-  fs.writeFileSync(path.join(source, "wechatdb_client.dll"), "unchecked");
-  fs.writeFileSync(path.join(source, "wechatdb_broker.exe"), "unchecked");
-  fs.writeFileSync(path.join(source, "wechatdb_native_build.json"), "unchecked");
-  fs.writeFileSync(path.join(source, "wcdb_api.dll"), "legacy");
-  fs.writeFileSync(path.join(source, "WCDB.dll"), "legacy-dependency");
-  fs.writeFileSync(path.join(source, "libwcdb_api.dylib"), "legacy-macos");
-  fs.writeFileSync(path.join(source, "libWCDB.dylib"), "legacy-macos-dependency");
-  fs.writeFileSync(path.join(source, "wechat_native_asr_manifest.json"), "retired");
-  fs.writeFileSync(path.join(source, "wechat_native_asr_python_transport.py"), "retired");
-  fs.writeFileSync(path.join(source, "wechat_native_asr_weixin_hook.dll"), "retired");
-  fs.writeFileSync(
-    path.join(source, "__pycache__", "wechat_native_asr_python_transport.cpython-312.pyc"),
-    "retired-bytecode"
-  );
-  fs.writeFileSync(path.join(source, "nested", "resource.bin"), "nested");
 
-  try {
-    prepareRuntimeNativeDir(source, destination);
-    assert.ok(fs.existsSync(path.join(destination, "ordinary.dll")));
-    assert.ok(fs.existsSync(path.join(destination, "nested", "resource.bin")));
-    assert.equal(fs.existsSync(path.join(destination, "wechatdb_client.dll")), false);
-    assert.equal(fs.existsSync(path.join(destination, "wechatdb_broker.exe")), false);
-    assert.equal(fs.existsSync(path.join(destination, "wechatdb_native_build.json")), false);
-    assert.equal(fs.existsSync(path.join(destination, "wcdb_api.dll")), false);
-    assert.equal(fs.existsSync(path.join(destination, "WCDB.dll")), false);
-    assert.equal(fs.existsSync(path.join(destination, "libwcdb_api.dylib")), false);
-    assert.equal(fs.existsSync(path.join(destination, "libWCDB.dylib")), false);
-    assert.equal(fs.existsSync(path.join(destination, "wechat_native_asr_manifest.json")), false);
-    assert.equal(fs.existsSync(path.join(destination, "wechat_native_asr_python_transport.py")), false);
-    assert.equal(fs.existsSync(path.join(destination, "wechat_native_asr_weixin_hook.dll")), false);
-    assert.equal(fs.existsSync(path.join(destination, "__pycache__")), false);
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
 
 test("supported-platform packaging always requires an explicit artifact directory", () => {
   assert.throws(
@@ -255,72 +205,11 @@ test("production staging copies the complete Windows trio", () => {
   }
 });
 
-test("Windows staging rejects a manifest without the fused ASR contract", () => {
-  const root = makeTempDir();
-  const artifactDir = path.join(root, "artifacts");
-  const legacyManifest = { ...PRODUCTION_MANIFEST };
-  delete legacyManifest.nativeAsrAbiVersion;
-  delete legacyManifest.nativeAsrAuthorization;
-  delete legacyManifest.nativeAsrFeatureBit;
-  delete legacyManifest.nativeAsrTarget;
-  writeArtifactSet(artifactDir, "win32", legacyManifest);
 
-  try {
-    assert.throws(
-      () =>
-        resolveNativeCoreArtifacts({
-          env: { WCE_NATIVE_CORE_ARTIFACT_DIR: artifactDir },
-          platform: "win32",
-        }),
-      /nativeAsrAbiVersion must equal 1.*nativeAsrFeatureBit must equal 16.*nativeAsrAuthorization must equal database-read.*nativeAsrTarget must be an object/
-    );
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
 
-test("Windows staging rejects a fused ASR runtime with a separate entitlement contract", () => {
-  const root = makeTempDir();
-  const artifactDir = path.join(root, "artifacts");
-  writeArtifactSet(artifactDir, "win32", {
-    ...PRODUCTION_MANIFEST,
-    nativeAsrAuthorization: "native-asr",
-  });
 
-  try {
-    assert.throws(
-      () =>
-        resolveNativeCoreArtifacts({
-          env: { WCE_NATIVE_CORE_ARTIFACT_DIR: artifactDir },
-          platform: "win32",
-        }),
-      /nativeAsrAuthorization must equal database-read/
-    );
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
 
-test("Windows staging rejects an otherwise valid client without fused ASR exports", () => {
-  const root = makeTempDir();
-  const artifactDir = path.join(root, "artifacts");
-  writeArtifactSet(artifactDir, "win32", PRODUCTION_MANIFEST, {
-    clientExports: ["wce_client_abi_version"],
-  });
 
-  try {
-    assert.throws(
-      () =>
-        resolveNativeCoreArtifacts({
-          env: { WCE_NATIVE_CORE_ARTIFACT_DIR: artifactDir },
-          platform: "win32",
-        }),
-      /missing fused ASR ABI exports: wce_native_asr_get_status, wce_native_asr_begin, wce_native_asr_poll, wce_native_asr_close/
-    );
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
 
 test("local macOS development staging copies the complete trio", () => {
   const root = makeTempDir();
@@ -521,61 +410,7 @@ test("artifact staging rejects invalid and expired fixed build windows", () => {
   }
 });
 
-test("development artifacts require an explicit local override", () => {
-  const root = makeTempDir();
-  const artifactDir = path.join(root, "artifacts");
-  const destination = path.join(root, "stage");
-  fs.mkdirSync(destination, { recursive: true });
-  writeArtifactSet(artifactDir, "win32", DEVELOPMENT_MANIFEST, {
-    clientExports: ["wce_client_abi_version"],
-  });
 
-  try {
-    assert.throws(
-      () =>
-        resolveNativeCoreArtifacts({
-          env: { WCE_NATIVE_CORE_ARTIFACT_DIR: artifactDir },
-          platform: "win32",
-        }),
-      /Refusing to stage a non-production wechatdb native core/
-    );
-    assert.throws(
-      () =>
-        resolveNativeCoreArtifacts({
-          env: { WCE_NATIVE_CORE_ALLOW_DEVELOPMENT_ARTIFACTS: "1" },
-          platform: "win32",
-        }),
-      /requires an explicit WCE_NATIVE_CORE_ARTIFACT_DIR/
-    );
-    assert.throws(
-      () =>
-        resolveNativeCoreArtifacts({
-          env: {
-            CI: "true",
-            WCE_NATIVE_CORE_ALLOW_DEVELOPMENT_ARTIFACTS: "1",
-            WCE_NATIVE_CORE_ARTIFACT_DIR: artifactDir,
-          },
-          platform: "win32",
-        }),
-      /local-only override and is forbidden in CI/
-    );
-
-    const result = stageNativeCoreArtifacts({
-      destinationDir: destination,
-      env: {
-        WCE_NATIVE_CORE_ALLOW_DEVELOPMENT_ARTIFACTS: "1",
-        WCE_NATIVE_CORE_ARTIFACT_DIR: artifactDir,
-      },
-      logger: quietLogger(),
-      platform: "win32",
-    });
-    assert.equal(result.staged, true);
-    assert.equal(result.allowDevelopment, true);
-    assert.equal(result.manifest.nativeAsrAuthorization, "none");
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
 
 test("malformed and structurally invalid manifests fail even with a development override", () => {
   const root = makeTempDir();

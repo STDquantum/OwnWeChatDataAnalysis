@@ -168,8 +168,7 @@
                     ></audio>
                     <div
                       v-if="!privacyMode && (
-                        typeof transcribeVoice === 'function'
-                        || typeof transcribeVoiceLocally === 'function'
+                        typeof transcribeVoiceLocally === 'function'
                         || message.voiceTranscriptStatus === 'success'
                         || !!message.voiceTranscript
                       )"
@@ -183,17 +182,6 @@
                       <template v-if="isVoiceTranscriptIdle(message)">
                         <div class="wechat-voice-transcript__actions" role="group" aria-label="语音转文字">
                           <button
-                            v-if="typeof transcribeVoice === 'function' && nativeVoiceTranscriptionAvailable"
-                            type="button"
-                            class="wechat-voice-transcript__action wechat-voice-transcript__action--wechat"
-                            title="使用微信转文字"
-                            aria-label="微信转文字"
-                            @click.stop="transcribeVoice(message)"
-                          >
-                            <img :src="wechatPcLogoUrl" alt="" aria-hidden="true" class="wechat-voice-transcript__icon wechat-voice-transcript__icon--wechat">
-                            <span>微信转文字</span>
-                          </button>
-                          <button
                             v-if="canShowLocalVoiceAction(message)"
                             type="button"
                             class="wechat-voice-transcript__action wechat-voice-transcript__action--local wechat-voice-transcript__local-action"
@@ -206,7 +194,7 @@
                           </button>
                         </div>
                         <span
-                          v-if="!nativeVoiceTranscriptionStatusKnown || nativeVoiceTranscriptionStatusLoading || !voiceTranscriptionStatusKnown || voiceTranscriptionStatusLoading"
+                          v-if="!voiceTranscriptionStatusKnown || voiceTranscriptionStatusLoading"
                           class="wechat-voice-transcript__status"
                           role="status"
                         >正在检查转写能力…</span>
@@ -227,17 +215,6 @@
                       <template v-else>
                         <span class="wechat-voice-transcript__error">{{ message.voiceTranscriptError || '语音识别失败' }}</span>
                         <div class="wechat-voice-transcript__actions" role="group" aria-label="重新转文字">
-                          <button
-                            v-if="typeof transcribeVoice === 'function' && nativeVoiceTranscriptionAvailable && !nativeVoiceTranscriptionStatusLoading"
-                            type="button"
-                            class="wechat-voice-transcript__action wechat-voice-transcript__action--wechat wechat-voice-transcript__retry"
-                            title="重试微信转文字"
-                            aria-label="微信转文字"
-                            @click.stop="transcribeVoice(message)"
-                          >
-                            <img :src="wechatPcLogoUrl" alt="" aria-hidden="true" class="wechat-voice-transcript__icon wechat-voice-transcript__icon--wechat">
-                            <span>微信转文字</span>
-                          </button>
                           <button
                             v-if="canShowLocalVoiceAction(message, true)"
                             type="button"
@@ -657,8 +634,7 @@ export default defineComponent({
     const voiceLocalActionTitle = () => {
       const localAvailable = readMaybeRef(props.state?.voiceTranscriptionAvailable) === true
       const localReason = String(readMaybeRef(props.state?.voiceTranscriptionUnavailableReason) || '').trim()
-      const nativeReason = String(readMaybeRef(props.state?.nativeVoiceTranscriptionUnavailableReason) || '').trim()
-      return (!localAvailable && localReason) || nativeReason || '使用本地转文字'
+      return (!localAvailable && localReason) || '使用本地转文字'
     }
     const isActiveImageGroupTransition = (message) => (
       !!message?.imageGroupExpanded
@@ -680,19 +656,16 @@ export default defineComponent({
 
     const voiceTranscriptSourceKey = (message) => {
       const model = String(message?.voiceTranscriptModel || '').trim().toLowerCase()
-      if (model === 'wechat-native') return 'wechat'
       return model ? 'project' : 'unknown'
     }
 
     const voiceTranscriptSourceLabel = (message) => ({
-      wechat: '微信原生转写',
       project: '本项目转写',
       unknown: '转写来源未标记'
     })[voiceTranscriptSourceKey(message)]
 
     const voiceTranscriptSourceTitle = (message) => {
       const source = voiceTranscriptSourceKey(message)
-      if (source === 'wechat') return '文字由微信客户端原生语音转文字能力生成'
       const model = String(message?.voiceTranscriptModel || '').trim()
       if (source === 'project') return `文字由本项目本地模型转写（模型：${model}）`
       return '该转写记录没有来源标记'

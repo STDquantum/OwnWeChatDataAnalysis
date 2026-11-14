@@ -16,13 +16,6 @@ const {
   applySourceRuntimeEnvironment,
   ensureSourceNativeCore,
 } = require("../src/source-native-core-bootstrap.cjs");
-const {
-  WINDOWS_NATIVE_ASR_ABI_VERSION,
-  WINDOWS_NATIVE_ASR_AUTHORIZATION,
-  WINDOWS_NATIVE_ASR_EXPORTS,
-  WINDOWS_NATIVE_ASR_FEATURE_BIT,
-  WINDOWS_NATIVE_ASR_TARGET,
-} = require("../src/windows-native-asr-capability.cjs");
 const { buildWindowsPeWithExports } = require("./pe-export-fixture.cjs");
 
 const NOW_UNIX = 1786162000;
@@ -61,14 +54,13 @@ const NATIVE_MANIFEST = Object.freeze({
   securityCheckpointSetSha256: "55".repeat(32),
   sourceRuntime: true,
   windowsHostVerification: "same-user-direct-parent",
-  nativeAsrAbiVersion: WINDOWS_NATIVE_ASR_ABI_VERSION,
-  nativeAsrAuthorization: WINDOWS_NATIVE_ASR_AUTHORIZATION,
-  nativeAsrFeatureBit: WINDOWS_NATIVE_ASR_FEATURE_BIT,
-  nativeAsrTarget: WINDOWS_NATIVE_ASR_TARGET,
+
+
+
 });
 
 const PAYLOADS = new Map([
-  ["native-core/wechatdb_client.dll", buildWindowsPeWithExports(WINDOWS_NATIVE_ASR_EXPORTS)],
+  ["native-core/wechatdb_client.dll", buildWindowsPeWithExports(["wce_client_abi_version"])],
   ["native-core/wechatdb_broker.exe", Buffer.from("broker")],
   [
     "native-core/wechatdb_native_build.json",
@@ -207,31 +199,7 @@ test("Windows source bootstrap downloads publicly once and reuses verified cache
     assert.equal(second.runtimeDir, first.runtimeDir);
   }));
 
-test("Windows source cache rejects a hash-verified legacy client without fused ASR exports", () =>
-  withTempRoot((root) => {
-    const payloads = new Map(PAYLOADS);
-    payloads.set(
-      "native-core/wechatdb_client.dll",
-      buildWindowsPeWithExports(["wce_client_abi_version"])
-    );
-    const runtimeManifest = {
-      ...RUNTIME_MANIFEST,
-      files: Object.fromEntries(
-        [...payloads].map(([name, value]) => [
-          name,
-          { sha256: sha256(value), size: value.length, executable: name.endsWith(".exe") },
-        ])
-      ),
-    };
-    const runtimeManifestRaw = Buffer.from(`${JSON.stringify(runtimeManifest, null, 2)}\n`);
-    const pin = { ...PIN, runtimeManifestSha256: sha256(runtimeManifestRaw) };
-    writeRuntime(root, { payloads, runtimeManifestRaw });
 
-    assert.throws(
-      () => validateWindowsSourceRuntimeDirectory(root, pin, { nowUnix: NOW_UNIX }),
-      /missing fused ASR ABI exports: wce_native_asr_get_status, wce_native_asr_begin, wce_native_asr_poll, wce_native_asr_close/
-    );
-  }));
 
 test("Windows source bootstrap rejects an expired pin before network access", () =>
   withTempRoot((root) => {
@@ -305,12 +273,4 @@ test("generic source bootstrap wires the verified Windows directory without macO
     assert.equal("WCE_INTEGRITY_NATIVE_PATH" in env, false);
   }));
 
-test("direct Electron source launch performs the Windows bootstrap before runtime policy", () => {
-  const source = fs.readFileSync(path.join(__dirname, "..", "src", "main.cjs"), "utf8");
-  const windowsGate = source.indexOf('process.platform === "win32"');
-  const bootstrap = source.indexOf("ensureSourceNativeCore({ env })", windowsGate);
-  const policy = source.indexOf("applyNativeCoreRuntimePolicy(env", bootstrap);
-  assert.ok(windowsGate > 0);
-  assert.ok(bootstrap > windowsGate);
-  assert.ok(policy > bootstrap);
-});
+

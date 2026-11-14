@@ -788,7 +788,6 @@
               <div>
                 <div class="text-sm font-semibold text-[#26332B]">本地处理，不上传语音</div>
                 <p class="mt-1 text-xs leading-5 text-[#6F7E74]">
-                  已由微信转写的语音会直接复用数据库文字；其余语音才会交给本地 Whisper。您也可以跳过，之后在聊天页右侧面板继续。
                 </p>
               </div>
               <button
@@ -976,7 +975,6 @@
               <div class="mt-3 grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
                 <div><div class="text-base font-semibold text-[#26332B]">{{ voiceOnboardingBatch.completed || 0 }}/{{ voiceOnboardingBatch.total || 0 }}</div><div class="text-[10px] text-[#7F7F7F]">已处理</div></div>
                 <div><div class="text-base font-semibold text-[#078A45]">{{ voiceOnboardingBatch.success || 0 }}</div><div class="text-[10px] text-[#7F7F7F]">成功</div></div>
-                <div><div class="text-base font-semibold text-[#576B95]">{{ voiceOnboardingBatch.native || 0 }}</div><div class="text-[10px] text-[#7F7F7F]">微信原生</div></div>
                 <div><div class="text-base font-semibold text-[#C83C3C]">{{ voiceOnboardingBatch.failed || 0 }}</div><div class="text-[10px] text-[#7F7F7F]">失败</div></div>
               </div>
               <p v-if="voiceOnboardingBatch.warning" class="mt-3 text-xs text-[#A06A19]">{{ voiceOnboardingBatch.warning }}</p>
@@ -1004,15 +1002,6 @@
               @click="startVoiceOnboardingBatch('local')"
               class="inline-flex items-center px-6 py-2.5 bg-[#07C160] text-white rounded-lg font-medium hover:bg-[#06AD56] disabled:cursor-not-allowed disabled:opacity-50"
             >{{ voiceOnboardingBatch?.status === 'done' ? '再次扫描全部语音' : '本地批量转文字' }}</button>
-            <button
-              v-if="!voiceBatchRunning"
-              type="button"
-              :disabled="!voiceNativeAvailable || voiceModelBusy || voiceOnboardingLoading || voiceOnboardingDeviceBusy"
-              :title="voiceNativeAvailable ? '逐条调用微信原生转写，任务会串行执行' : (voiceNativeReason || '微信原生转写当前不可用')"
-              @click="startVoiceOnboardingBatch('wechat-native')"
-              class="inline-flex items-center px-6 py-2.5 border border-[#07C160] text-[#078A45] rounded-lg font-medium hover:bg-[#F0F8F2] disabled:cursor-not-allowed disabled:opacity-50"
-            >微信原生批量转文字</button>
-            <p v-if="!voiceNativeAvailable && voiceNativeReason" class="basis-full text-xs text-[#A06A19]">{{ voiceNativeReason }}</p>
           </div>
         </div>
       </div>
@@ -1118,7 +1107,6 @@ const {
   getWxStatus,
   getPlatformCapabilities,
   getVoiceTranscriptionStatus,
-  getNativeVoiceTranscriptionStatus,
   setVoiceTranscriptionDevice,
   setVoiceTranscriptionModel,
   downloadVoiceTranscriptionModel,
@@ -1210,7 +1198,6 @@ const steps = [
 ]
 
 const voiceOnboardingStatus = ref(null)
-const voiceNativeStatus = ref(null)
 const voiceOnboardingBatch = ref(null)
 const voiceBatchConcurrency = ref(0)
 const voiceBatchConcurrencyDraft = ref('0')
@@ -1310,8 +1297,6 @@ const voiceOnboardingDeviceLocked = computed(() => String(voiceOnboardingStatus.
 const voiceOnboardingCudaAvailable = computed(() => voiceOnboardingStatus.value?.cuda?.available === true)
 const voiceOnboardingCudaReason = computed(() => String(voiceOnboardingStatus.value?.cuda?.reason || '').trim())
 const voiceBatchRunning = computed(() => ['queued', 'running'].includes(String(voiceOnboardingBatch.value?.status || '')))
-const voiceNativeAvailable = computed(() => voiceNativeStatus.value?.available === true)
-const voiceNativeReason = computed(() => String(voiceNativeStatus.value?.reason || '').trim())
 const normalizeVoiceBatchConcurrency = (value) => {
   const concurrency = Number(value)
   return Number.isInteger(concurrency) && concurrency >= 0 ? concurrency : 0
@@ -3113,14 +3098,12 @@ const refreshVoiceOnboarding = async ({ preserveError = false } = {}) => {
   voiceOnboardingLoading.value = true
   if (!preserveError) voiceOnboardingError.value = ''
   try {
-    const [status, batch, nativeStatus] = await Promise.all([
+    const [status, batch] = await Promise.all([
       getVoiceTranscriptionStatus(),
       getLatestVoiceTranscriptionBatch(mediaAccount.value || ''),
-      mediaAccount.value ? getNativeVoiceTranscriptionStatus({ account: mediaAccount.value }) : Promise.resolve(null),
     ])
     if (!isVoiceOnboardingLifecycleActive(lifecycleEpoch) || refreshRevision !== voiceOnboardingRefreshRevision) return
     applyVoiceOnboardingStatus(status, { observationEpochs })
-    voiceNativeStatus.value = nativeStatus
     applyVoiceOnboardingBatch(batch)
     if (['queued', 'running'].includes(String(batch?.status || '')) && batch?.jobId) {
       void pollVoiceOnboardingBatch(batch.jobId, lifecycleEpoch)
@@ -3313,11 +3296,11 @@ const removeVoiceOnboardingModel = async (model) => {
   }
 }
 
-const startVoiceOnboardingBatch = async (engine = 'local') => {
+const startVoiceOnboardingBatch = async () => {
   const lifecycleEpoch = voiceOnboardingLifecycleEpoch
   if (
     !isVoiceOnboardingLifecycleActive(lifecycleEpoch)
-    || (engine === 'local' ? !voiceOnboardingStatus.value?.available : !voiceNativeAvailable.value)
+    || !voiceOnboardingStatus.value?.available
     || voiceBatchRunning.value
     || voiceOnboardingDeviceBusy.value
     || !commitVoiceBatchConcurrency()
@@ -3328,7 +3311,6 @@ const startVoiceOnboardingBatch = async (engine = 'local') => {
       account: mediaAccount.value || null,
       force: false,
       concurrency: voiceBatchConcurrency.value,
-      engine,
     })
     if (!isVoiceOnboardingLifecycleActive(lifecycleEpoch)) return
     applyVoiceOnboardingBatch(job)

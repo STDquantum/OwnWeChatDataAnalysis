@@ -78,13 +78,8 @@ def test_all_export_formats_include_xml_likes(tmp_path, export_format):
         conn.execute("CREATE TABLE SnsTimeLine (tid INTEGER, user_name TEXT, content TEXT)")
         conn.execute("INSERT INTO SnsTimeLine VALUES (?, ?, ?)", (42, "author", '<SnsDataItem><TimelineObject><contentDesc>Post</contentDesc></TimelineObject><LocalExtraInfo><like_user_list><user_comment><username>alice</username><nickname>Alice</nickname></user_comment></like_user_list></LocalExtraInfo></SnsDataItem>'))
     job = sns_export_service.ExportJob(export_id=f"likes-{export_format}", account="account", options={"scope": "all", "format": export_format, "useCache": True, "outputDir": str(tmp_path), "fileName": f"{export_format}.zip"})
-    assets = {"cssPath": "assets/a.css", "cssPayload": "", "jsPath": "assets/a.js", "jsPayload": ""}
     with (mock.patch.object(sns_export_service, "sync_sns_realtime_timeline_latest", return_value={"status": "noop"}),
-          mock.patch.object(sns_export_service, "export_css", return_value=""),
-          mock.patch.object(sns_export_service, "prepare_html_zip_assets", return_value=assets),
-          mock.patch.object(sns_export_service, "protect_html_document_with_external_assets", side_effect=lambda doc, _: doc),
-          mock.patch.object(sns_export_service, "write_active_html_zip_integrity"),
-          mock.patch.object(sns_export_service, "write_zip_integrity_sidecars")):
+          mock.patch.object(sns_export_service, "export_css", return_value="")):
         output = sns_export_service.SnsExportManager()._run_job(job, account)
     with zipfile.ZipFile(output) as archive:
         extension = {"html": "html", "json": "json", "txt": "txt", "excel": "xlsx"}[export_format]

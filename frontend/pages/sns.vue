@@ -43,13 +43,6 @@
         <div class="mt-3">
           <button
               type="button"
-              class="mb-2 w-full px-3 py-2.5 rounded-md text-sm border border-gray-200 bg-white hover:bg-gray-50 transition-colors"
-              @click="openAdvancedFeaturesDialog"
-          >
-            发布朋友圈
-          </button>
-          <button
-              type="button"
               class="w-full px-3 py-2.5 rounded-md text-sm border border-gray-200 bg-white hover:bg-gray-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               :disabled="!isSnsPageMounted || !selectedAccount"
               @click="openExportModal"
@@ -904,7 +897,7 @@
                   <div><span>缺失媒体</span><strong>{{ exportJob.progress?.mediaMissing || 0 }}</strong></div>
                 </div>
                 <div class="app-export-load-state">当前阶段：{{ snsExportPhaseLabel }}</div>
-                <div v-if="exportJob.warning" class="app-export-result app-export-result--warning" role="status">
+                <div v-if="exportJob.warning" class="app-export-result app-export-result--warning app-export-result--text-only" role="status">
                   <span>{{ exportJob.warning }}</span>
                 </div>
                 <div v-if="exportJob.status === 'done' && exportJob.options?.outputMode === 'folder'" class="app-export-load-state">
@@ -1004,6 +997,13 @@
             <span class="app-export-summary__path" :class="{ 'is-missing': exportDestinationRequired && !hasSelectedExportFolder }">{{ exportFolder || (exportDestinationRequired ? '尚未选择目录' : 'ZIP 完成后可下载') }}</span>
           </div>
           <div class="app-export-footer__actions">
+            <button
+              v-if="isIncrementalFolderMode && exportFormat === 'html' && hasSelectedExportFolder && !exportResetBaseline"
+              type="button"
+              class="app-export-secondary-button"
+              :disabled="exportPrimaryActionDisabled"
+              @click="startSnsExportFromModal({ retryMedia: true })"
+            >重试缺失媒体</button>
             <button type="button" class="app-export-secondary-button" @click="closeExportModal">取消</button>
             <button type="button" :class="canCancelSnsExport ? 'app-export-danger-button' : 'app-export-primary-button'" :disabled="exportPrimaryActionDisabled" @click="handleExportPrimaryAction">
               {{ exportPrimaryActionLabel }}
@@ -1184,7 +1184,6 @@ const isSnsPageMounted = ref(false)
 const error = ref('')
 const syncWarning = ref('')
 const snsUseCache = ref(true)
-const { openDialog: openAdvancedFeaturesDialog } = useAdvancedFeaturesDialog()
 
 const coverData = ref(null)
 const covers = ref([])
@@ -1334,6 +1333,7 @@ const exportSaveBytesWritten = ref(0)
 const exportSaveBytesTotal = ref(0)
 const exportAutoSavedFor = ref('')
 const exportJob = ref(null)
+const exportStarting = ref(false)
 const exportError = ref('')
 const exportModalOpen = ref(false)
 const exportFileName = ref('')
@@ -1523,7 +1523,7 @@ const exportPrimaryActionLabel = computed(() => {
 
 const exportPrimaryActionDisabled = computed(() => {
   if (canCancelSnsExport.value) return isExportCancelling.value
-  return !selectedAccount.value || !exportSelectedCount.value || isSnsExportBusy.value
+  return !selectedAccount.value || !exportSelectedCount.value || isSnsExportBusy.value || exportStarting.value || exportSaveBusy.value
 })
 
 const handleExportPrimaryAction = async () => {
@@ -1814,12 +1814,22 @@ const getSnsIncrementalFileUrl = (exportId, fileId) => {
   return `${apiBase}/sns/exports/${encodeURIComponent(String(exportId || ''))}/files/${encodeURIComponent(String(fileId || ''))}`
 }
 
-const SNS_EXPORT_BASELINE_FILE = '.wechat-sns-export.json'
+const snsExportBaselineFile = () => `.wechat-sns-export.${exportFormat.value}.json`
 
 const readBrowserSnsBaselineFromRoot = async (root) => {
   if (!root || typeof root.getFileHandle !== 'function') return { found: false, baseline: null }
   try {
-    const handle = await root.getFileHandle(SNS_EXPORT_BASELINE_FILE)
+    let handle
+    try {
+      handle = await root.getFileHandle(snsExportBaselineFile())
+    } catch (error) {
+      if (error?.name !== 'NotFoundError') throw error
+      handle = await root.getFileHandle('.wechat-sns-export.json')
+      const legacy = JSON.parse(await (await handle.getFile()).text())
+      return String(legacy?.format || '') === String(exportFormat.value || '')
+        ? { found: true, baseline: legacy }
+        : { found: false, baseline: null }
+    }
     const file = await handle.getFile()
     return { found: true, baseline: JSON.parse(await file.text()) }
   } catch (error) {
@@ -1995,7 +2005,7 @@ const saveIncrementalSnsExportToBrowser = async (exportId) => {
   // 基线始终最后写入，中断时下一轮仍可依据旧基线安全重试。
   const stateResponse = await fetch(getSnsIncrementalFileUrl(exportId, manifest?.state?.fileId))
   if (!stateResponse.ok) throw new Error(`下载增量基线失败（${stateResponse.status}）`)
-  await writeResponseToBrowserFile(root, '.wechat-sns-export.json', stateResponse)
+  await writeResponseToBrowserFile(root, manifest?.state?.path || snsExportBaselineFile(), stateResponse)
   const commitResponse = await fetch(`${apiBase}/sns/exports/${encodeURIComponent(String(exportId))}/commit`, { method: 'POST' })
   if (!commitResponse.ok) throw new Error(`提交增量导出状态失败（${commitResponse.status}）`)
   return manifest
@@ -2174,8 +2184,8 @@ const cancelSnsExportJob = async () => {
   }
 }
 
-const startSnsExport = async ({ scope, usernames, fileName } = {}) => {
-  if (!selectedAccount.value) return false
+const startSnsExport = async ({ scope, usernames, fileName, retryMedia = false } = {}) => {
+  if (!selectedAccount.value || exportStarting.value || isSnsExportBusy.value || exportSaveBusy.value) return false
   exportError.value = ''
   isExportCancelling.value = false
   resetExportSaveFeedback({ resetAutoSavedFor: true })
@@ -2188,6 +2198,7 @@ const startSnsExport = async ({ scope, usernames, fileName } = {}) => {
     return false
   }
 
+  exportStarting.value = true
   try {
     let baseline = null
     let missingFiles = []
@@ -2225,7 +2236,8 @@ const startSnsExport = async ({ scope, usernames, fileName } = {}) => {
       folder_name: isIncrementalFolderMode.value ? exportFolderNamePreview.value : null,
       baseline,
       missing_files: missingFiles,
-      reset_baseline: isIncrementalFolderMode.value && exportResetBaseline.value
+      reset_baseline: isIncrementalFolderMode.value && exportResetBaseline.value,
+      retry_media: retryMedia
     })
     exportJob.value = resp?.job || null
     const exportId = exportJob.value?.exportId
@@ -2234,10 +2246,12 @@ const startSnsExport = async ({ scope, usernames, fileName } = {}) => {
   } catch (e) {
     exportError.value = e?.message || '创建导出任务失败'
     return false
+  } finally {
+    exportStarting.value = false
   }
 }
 
-const startSnsExportFromModal = async () => {
+const startSnsExportFromModal = async ({ retryMedia = false } = {}) => {
   const usernames = normalizeExportSelectedUsernames(exportSelectedUsernames.value)
   if (!usernames.length) {
     exportError.value = '请选择至少一个联系人'
@@ -2247,7 +2261,8 @@ const startSnsExportFromModal = async () => {
   const created = await startSnsExport({
     scope: 'selected',
     usernames,
-    fileName: exportFileName.value
+    fileName: exportFileName.value,
+    retryMedia
   })
   if (created) exportError.value = ''
 }

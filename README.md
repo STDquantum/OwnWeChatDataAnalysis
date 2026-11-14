@@ -155,7 +155,7 @@ uv build --wheel
 
 ### Windows 桌面安装包
 
-`desktop/package.json` 保留了上游的 `dist:win` / `dist` 脚本，但它们仍包含原生 client/broker、清单、原生 ASR 和私有签名等构建检查。**当前尚未完成不依赖这套材料的 WCE_FREE 桌面发行包构建与验收**，所以不能保证运行上游打包命令就能得到可分发的本地版。
+`desktop/package.json` 保留了上游的 `dist:win` / `dist` 脚本，但它们仍包含原生 client/broker、清单和私有签名等构建检查。**当前尚未完成不依赖这套材料的 WCE_FREE 桌面发行包构建与验收**，所以不能保证运行上游打包命令就能得到可分发的本地版。
 
 发布安装包前，应先改造并审查后端打包、静态资源、签名与更新流程，在干净 Windows 环境验证安装、启动、卸载和数据隔离。macOS 的构建脚本也有独立原生和签名要求，当前 WCE_FREE 交付范围未对其完成验证。
 
@@ -182,7 +182,6 @@ npm --prefix frontend test
 | `tmp/` | 临时处理或测试文件。 | 不提交；其中也可能包含真实数据副本。 |
 | `voice_models/` | 本机下载的语音模型。 | 不随源码提交；单独核实模型许可及获取方式。 |
 | `.venv/`、`*/node_modules/`、`frontend/.output/` | 本机依赖与生成内容。 | 不提交到源码仓库；由安装/构建步骤生成。 |
-| `README-WCE_FREE.md` | 本机历史说明，包含不适合公开的诊断信息。 | 已忽略；需要公开时先单独脱敏与复核。 |
 
 根目录 [`.gitignore`](.gitignore) 是防误提交的辅助措施，不会删除历史记录，也不能阻止强制添加、压缩整个项目或从其他目录复制敏感文件。公开前应检查待提交清单、Git 历史、二进制资源和密钥扫描结果。
 
@@ -202,7 +201,7 @@ npm --prefix frontend test
 
 - [逆向调查与本地实现总报告](docs/WeChatDataAnalysis-逆向调查与本地实现总报告.md)：调查过程、WCE_FREE、实时更新、Hook 风险及验证边界。
 - [原生组件接口调查](docs/project-native-interface-research.md) 和 [Windows 有效期调查](docs/windows-native-validity-investigation.md)：历史构建的研究记录，引用前请核对适用版本并检查是否需要脱敏。
-- [第三方声明](THIRD_PARTY_NOTICES.md)：部分依赖及素材说明；不保证已覆盖全部分发要求。
+- [第三方声明](docs/WeChatDataAnalysis-逆向调查与本地实现总报告.md#18-第三方声明)：部分依赖及素材说明；不保证已覆盖全部分发要求。
 
 原项目与相关方案参考包括 [echotrace](https://github.com/ycccccccy/echotrace)、[WeFlow](https://github.com/hicccc77/WeFlow)、[wx_key](https://github.com/ycccccccy/wx_key)、[wechat-dump-rs](https://github.com/0xlane/wechat-dump-rs)、[oh-my-wechat](https://github.com/chclt/oh-my-wechat)、[vue3-wechat-tool](https://github.com/Ele-Cat/vue3-wechat-tool)、[wx-dat](https://github.com/waaaaashi/wx-dat)，以及 H3CoF6、Ritsu、recarto404、xiaoshengbao 等贡献者；具体使用范围和许可应逐项核对。
 

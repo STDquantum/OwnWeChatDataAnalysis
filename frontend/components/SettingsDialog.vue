@@ -25,7 +25,7 @@
             type="button"
             class="group flex w-full flex-col items-start rounded-[6px] px-3 py-1.5 text-left transition select-none"
             :class="activeSection === item.key ? 'bg-[var(--app-accent)]' : 'hover:bg-[#f0f0f0]/60'"
-            @click="item.key === 'ai' ? openAiFeatures() : scrollToSection(item.key)"
+            @click="scrollToSection(item.key)"
           >
             <div class="text-[12px] font-medium" :class="activeSection === item.key ? 'text-white' : 'text-[#777] group-hover:text-[#333]'">
               {{ item.label }}
@@ -252,14 +252,6 @@
             </div>
           </section>
 
-          <section ref="aiSectionRef">
-            <div class="mb-2.5 text-[12px] font-bold tracking-widest text-[var(--app-text-muted)]">AI 助手</div>
-            <button type="button" class="flex w-full items-center justify-between gap-4 rounded-[10px] border border-[var(--app-border)] bg-[var(--app-surface-bg)] px-3.5 py-3 text-left" @click="openAiFeatures">
-              <span><span class="block text-[13px] font-medium text-[var(--app-text-primary)]">AI 助手</span><span class="mt-0.5 block text-[11px] text-[var(--app-text-muted)]">聊天问答、内容总结与消息出处</span></span>
-              <span class="shrink-0 text-[12px] text-[var(--app-accent)]">当前不可用</span>
-            </button>
-          </section>
-
           <section ref="voiceSectionRef">
             <div class="mb-2.5 text-[12px] font-bold tracking-widest text-[var(--app-text-muted)]">语音转文字</div>
             <div class="divide-y divide-[var(--app-border-soft)] overflow-hidden rounded-[10px] border border-[var(--app-border)] bg-[var(--app-surface-bg)]">
@@ -465,7 +457,7 @@
                   <div class="min-w-0 flex-1">
                     <div class="text-[13px] font-medium text-[var(--app-text-primary)]">本项目转写数据</div>
                     <div class="mt-0.5 text-[11px] leading-relaxed text-[var(--app-text-muted)]">
-                      删除所有账号中由本项目本地模型生成的转写文字。微信原生转写、原始语音和模型都会保留。
+                      删除所有账号中由本项目本地模型生成的转写文字。原始语音和模型都会保留。
                     </div>
                   </div>
                   <button
@@ -683,11 +675,9 @@ const props = defineProps({
 
 const emit = defineEmits(['close'])
 const api = useApi()
-const { openDialog: openAdvancedFeaturesDialog } = useAdvancedFeaturesDialog()
 
 const settingNavItems = [
   { key: 'desktop', label: '桌面行为', hint: '启动 / 关闭 / 端口' },
-  { key: 'ai', label: 'AI 助手', hint: '当前不可用' },
   { key: 'voice', label: '语音转文字', hint: 'CPU / NVIDIA GPU' },
   { key: 'keys', label: '数据库与密钥', hint: '密钥查看 / 复制' },
   { key: 'startup', label: '启动偏好', hint: '默认页面' },
@@ -701,7 +691,6 @@ const contentScrollRef = ref(null)
 const desktopSectionRef = ref(null)
 const desktopLogFileRef = ref(null)
 const voiceSectionRef = ref(null)
-const aiSectionRef = ref(null)
 const keysSectionRef = ref(null)
 const startupSectionRef = ref(null)
 const mediaSectionRef = ref(null)
@@ -946,7 +935,6 @@ const refreshDesktopOutputDirProgress = async () => {
 
 const sectionElements = computed(() => [
   { key: 'desktop', el: desktopSectionRef.value },
-  { key: 'ai', el: aiSectionRef.value },
   { key: 'voice', el: voiceSectionRef.value },
   { key: 'keys', el: keysSectionRef.value },
   { key: 'startup', el: startupSectionRef.value },
@@ -1025,11 +1013,6 @@ const onContentScroll = () => {
 
 const handleClose = () => {
   emit('close')
-}
-
-const openAiFeatures = () => {
-  handleClose()
-  openAdvancedFeaturesDialog()
 }
 
 const onEscKeydown = (event) => {
@@ -1468,7 +1451,7 @@ const voiceTranscriptDeleteErrorMessage = (error) => {
 
 const deleteAllProjectVoiceTranscripts = async () => {
   if (voiceTranscriptDeleteBusy.value) return
-  const confirmation = '此操作不可撤销：将删除所有账号中由本项目本地模型生成的全部转写文字。微信原生转写、原始语音和已下载模型都会保留。确定继续吗？'
+  const confirmation = '此操作不可撤销：将删除所有账号中由本项目本地模型生成的全部转写文字。原始语音和已下载模型都会保留。确定继续吗？'
   if (!window.confirm(confirmation)) return
 
   voiceTranscriptDeleteBusy.value = true
@@ -1486,9 +1469,9 @@ const deleteAllProjectVoiceTranscripts = async () => {
     const summary = `已扫描 ${accountsScanned} 个账号，其中 ${accountsChanged} 个账号删除了 ${deletedMessages} 条本项目转写结果。`
     if (String(result?.status || '').toLowerCase() === 'partial' || failures > 0) {
       const failureSummary = failures > 0 ? `另有 ${failures} 个账号未能清理。` : '部分账号未能清理。'
-      voiceTranscriptDeleteWarning.value = `部分清理完成：${summary}${failureSummary}微信原生转写、原始语音和模型均已保留。`
+      voiceTranscriptDeleteWarning.value = `部分清理完成：${summary}${failureSummary}原始语音和模型均已保留。`
     } else {
-      voiceTranscriptDeleteMessage.value = `${summary}微信原生转写、原始语音和模型均已保留。`
+      voiceTranscriptDeleteMessage.value = `${summary}原始语音和模型均已保留。`
     }
   } catch (error) {
     voiceTranscriptDeleteError.value = voiceTranscriptDeleteErrorMessage(error)

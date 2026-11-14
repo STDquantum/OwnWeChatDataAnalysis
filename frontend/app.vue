@@ -16,11 +16,6 @@
       @close="closeSettingsDialog"
     />
 
-    <AdvancedFeaturesDialog
-      :open="advancedFeaturesDialogOpen"
-      @close="closeAdvancedFeaturesDialog"
-    />
-
     <GuideDialog
       :open="noAccountGuideOpen"
       eyebrow="数据准备提示"
@@ -86,10 +81,6 @@ const {
   focusTarget: settingsDialogFocusTarget,
   closeDialog: closeSettingsDialog,
 } = useSettingsDialog()
-const {
-  open: advancedFeaturesDialogOpen,
-  closeDialog: closeAdvancedFeaturesDialog,
-} = useAdvancedFeaturesDialog()
 const themeStore = useThemeStore()
 const privacyStore = usePrivacyStore()
 const chatAccounts = useChatAccountsStore()

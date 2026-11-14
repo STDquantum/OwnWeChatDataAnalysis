@@ -346,19 +346,17 @@ def test_desktop_folder_export_is_atomic_and_second_run_reuses_contact_file():
         first_job = service.ExportJob(export_id="desktop-first", account="wxid_me", options=dict(options))
         with (
             mock.patch.object(service, "sync_sns_realtime_timeline_latest", return_value={"status": "ok"}),
-            mock.patch.object(service, "write_zip_integrity_sidecars"),
             mock.patch.object(service, "_account_display_name", return_value="Me"),
         ):
             output = manager._run_job(first_job, account_dir)
         contact_file = output / "wxid_friend.txt"
         assert contact_file.is_file()
-        assert (output / ".wechat-sns-export.json").is_file()
+        assert (output / ".wechat-sns-export.txt.json").is_file()
         before = contact_file.stat().st_mtime_ns
 
         second_job = service.ExportJob(export_id="desktop-second", account="wxid_me", options=dict(options))
         with (
             mock.patch.object(service, "sync_sns_realtime_timeline_latest", return_value={"status": "noop"}),
-            mock.patch.object(service, "write_zip_integrity_sidecars"),
             mock.patch.object(service, "_account_display_name", return_value="Me"),
         ):
             second_output = manager._run_job(second_job, account_dir)
@@ -373,7 +371,6 @@ def test_desktop_folder_export_is_atomic_and_second_run_reuses_contact_file():
         repair_job = service.ExportJob(export_id="desktop-repair", account="wxid_me", options=direct_options)
         with (
             mock.patch.object(service, "sync_sns_realtime_timeline_latest", return_value={"status": "noop"}),
-            mock.patch.object(service, "write_zip_integrity_sidecars"),
             mock.patch.object(service, "_account_display_name", return_value="Me"),
         ):
             repair_output = manager._run_job(repair_job, account_dir)
@@ -381,6 +378,40 @@ def test_desktop_folder_export_is_atomic_and_second_run_reuses_contact_file():
         assert contact_file.is_file()
         assert not (output / "Alice_朋友圈").exists()
         assert repair_job.incremental["filesChanged"] == 1
+
+
+def test_html_and_json_share_directory_with_separate_baselines():
+    with TemporaryDirectory() as td:
+        root = Path(td)
+        account_dir = root / "wxid_me"
+        account_dir.mkdir()
+        with sqlite3.connect(account_dir / "sns.db") as conn:
+            conn.execute("CREATE TABLE SnsTimeLine (tid INTEGER, user_name TEXT, content TEXT)")
+            conn.execute("INSERT INTO SnsTimeLine VALUES (?, ?, ?)", (42, "wxid_friend", _timeline_xml("正文")))
+        conn.close()
+
+        manager = service.SnsExportManager()
+        options = {
+            "scope": "selected", "usernames": ["wxid_friend"], "useCache": True,
+            "outputDir": str(root), "outputMode": "folder", "folderName": "archive",
+        }
+        with (
+            mock.patch.object(service, "sync_sns_realtime_timeline_latest", return_value={"status": "noop"}),
+            mock.patch.object(service, "_account_display_name", return_value="Me"),
+        ):
+            jobs = []
+            for index, export_format in enumerate(("json", "html", "json", "html")):
+                job = service.ExportJob(export_id=f"cycle-{index}", account="wxid_me", options={**options, "format": export_format})
+                output = manager._run_job(job, account_dir)
+                jobs.append(job)
+
+        assert all(not job.warning for job in jobs)
+        assert jobs[2].incremental["usersReused"] == 1
+        assert jobs[3].incremental["usersReused"] == 1
+        assert (output / ".wechat-sns-export.json.json").is_file()
+        assert (output / ".wechat-sns-export.html.json").is_file()
+        assert (output / "wxid_friend.html").is_file()
+        assert len(json.loads((output / "wxid_friend.json").read_text(encoding="utf-8"))["posts"]) == 1
 
 
 def test_html_folder_export_uses_stable_css_without_zip_integrity_runtime():
@@ -423,3 +454,91 @@ def test_html_folder_export_uses_stable_css_without_zip_integrity_runtime():
         assert '<link rel="stylesheet" href="assets/sns.css"' in document
         assert 'data-wce-protected-root="1"' not in document
         assert (output / "assets" / "sns.css").read_text(encoding="utf-8") == ".wse-sns-page{color:#123}"
+        payload = json.loads((output / "wxid_friend.json").read_text(encoding="utf-8"))
+        assert payload["format"] == "json"
+        assert len(payload["posts"]) == 1
+        assert (output / ".wechat-sns-export.html.json").is_file()
+
+
+def test_retry_media_fills_legacy_export_and_preserves_existing_media():
+    with TemporaryDirectory() as td:
+        root = Path(td)
+        account_dir = root / "wxid_me"
+        account_dir.mkdir()
+        (account_dir / "sns.db").touch()
+        image_urls = ["https://example.test/first", "https://example.test/second"]
+        post = {
+            "id": "42",
+            "username": "wxid_friend",
+            "type": 1,
+            "_contentFingerprint": "unchanged",
+            "media": [
+                {"id": str(index), "type": 2, "url": url}
+                for index, url in enumerate(image_urls)
+            ],
+        }
+        users = [{"username": "wxid_friend", "posts": [post], "postCount": 1}]
+        options = {
+            "scope": "selected",
+            "usernames": ["wxid_friend"],
+            "format": "html",
+            "outputDir": str(root),
+            "outputMode": "folder",
+            "folderName": "archive",
+        }
+        manager = service.SnsExportManager()
+        image = mock.Mock(cache_path=None, media_type="image/jpeg", payload=b"\xff\xd8\xff\xe0")
+        with (
+            mock.patch.object(service, "sync_sns_realtime_timeline_latest", return_value={"status": "noop"}),
+            mock.patch.object(service, "_load_sns_export_snapshot", return_value=users),
+            mock.patch.object(service, "_account_display_name", return_value="Me"),
+            mock.patch.object(service, "_try_fetch_and_decrypt_sns_image_remote", side_effect=[image, None]) as fetch,
+        ):
+            initial = service.ExportJob(export_id="initial", account="wxid_me", options=options)
+            output = manager._run_job(initial, account_dir)
+            files = list((output / "media" / "images").glob("*.jpg"))
+            assert len(files) == 1
+            before = files[0].stat().st_mtime_ns
+            baseline = output / ".wechat-sns-export.html.json"
+            state = json.loads(baseline.read_bytes())
+            assert initial.progress.media_missing == 1
+            assert any(task.startswith("image|") for task in state["pendingMedia"])
+            baseline.replace(output / ".wechat-sns-export.json")
+
+            post["likes"] = ["Alice"]
+            post["_contentFingerprint"] = "likes-changed"
+            new_post = {
+                **post,
+                "id": "43",
+                "_contentFingerprint": "new-post",
+                "media": [{"id": "1", "type": 2, "url": "https://example.test/new"}],
+            }
+            users[0]["posts"].append(new_post)
+            users[0]["postCount"] += 1
+            fetch.reset_mock(side_effect=True)
+            fetch.return_value = image
+            update = service.ExportJob(export_id="update", account="wxid_me", options=options)
+            assert manager._run_job(update, account_dir) == output
+            assert fetch.await_count == 1
+            assert fetch.await_args.kwargs["url"] == new_post["media"][0]["url"]
+            assert files[0].stat().st_mtime_ns == before
+            assert "Alice" in (output / "wxid_friend.html").read_text(encoding="utf-8")
+            state = json.loads(baseline.read_bytes())
+            assert any(task.startswith("image|") for task in state["pendingMedia"])
+
+            state["pendingMedia"] = []
+            baseline.write_text(json.dumps(state), encoding="utf-8")
+
+            fetch.reset_mock(side_effect=True)
+            fetch.return_value = image
+            retry = service.ExportJob(export_id="retry", account="wxid_me", options={**options, "retryMedia": True})
+            assert manager._run_job(retry, account_dir) == output
+            assert fetch.await_count == 1
+            assert fetch.await_args.kwargs["url"] == image_urls[1]
+            assert files[0].stat().st_mtime_ns == before
+            assert retry.progress.media_missing == 0
+            assert json.loads(baseline.read_bytes())["pendingMedia"] == []
+            page = (output / "wxid_friend.html").read_text(encoding="utf-8")
+            repaired = list((output / "media" / "images").glob("*.jpg"))
+            assert len(repaired) == 3
+            assert all(path.relative_to(output).as_posix() in page for path in repaired)

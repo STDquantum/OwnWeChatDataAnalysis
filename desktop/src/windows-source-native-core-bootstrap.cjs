@@ -7,9 +7,6 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 const { resolveNativeCoreRuntimePolicy } = require("./native-core-runtime.cjs");
-const {
-  assertWindowsNativeAsrCapability,
-} = require("./windows-native-asr-capability.cjs");
 
 const ENV_SOURCE_NATIVE_CORE_CACHE_DIR = "WCE_NATIVE_CORE_SOURCE_CACHE_DIR";
 const DEFAULT_CONFIG_PATH = path.resolve(
@@ -437,7 +434,7 @@ function validateWindowsSourceRuntimeDirectory(
     if (policy.artifactState !== "source-public" || policy.manifest.buildId !== pin.buildId || policy.manifest.buildExpiresAtUnix !== pin.expiresAtUnix) {
       throw new Error("发布版组件不符合固定的源码只读运行时要求");
     }
-    assertWindowsNativeAsrCapability({ nativeDir: paths.nativeDir, manifest: policy.manifest });
+
     return { ...paths, manifest: policy.manifest, pin, policy };
   }
   assertExactSet(tree.files, RUNTIME_FILES, "Windows source-runtime file");
@@ -479,10 +476,7 @@ function validateWindowsSourceRuntimeDirectory(
   if (policy.artifactState !== "source-public") {
     throw new Error("Windows source-runtime native-core is not the restricted source-public profile");
   }
-  assertWindowsNativeAsrCapability({
-    nativeDir: paths.nativeDir,
-    manifest: policy.manifest,
-  });
+
   return { ...paths, manifest, pin, policy };
 }
 

@@ -1,6 +1,6 @@
 # WeChatDataAnalysis 本地版：逆向调查、WCE 实现与修改总报告
 
-记录日期：2026-11-13  
+记录日期：2026-11-13；补充整理：2026-11-14  
 适用范围：本机 Windows 上的 WeChatDataAnalysis 2.10.1 源码副本及本次维护。  
 文档性质：对现存代码、已有调查记录和本轮对话中实际操作的整理；不包含账号、密钥、聊天正文、真实文件名或个人数据路径。
 
@@ -24,6 +24,8 @@
 14. 常见故障排查
 15. 后续工作与变更记录
 16. 参考文件和术语
+17. WCE_FREE 本机历史记录补充
+18. 第三方声明
 
 ## 1. 背景、范围与结论
 
@@ -311,7 +313,7 @@ npm run generate
 - `output/` 中的账号密钥、图片密钥、解密数据库、缓存、头像、导出、日志与备份。
 - `tmp/`、临时测试脚本和源库/WAL 复制件；测试副本也可能包含完整个人数据。
 - `.venv/`、`node_modules/`、前端 `.nuxt/`、`.output/`、构建缓存、桌面打包输出和本地模型权重。
-- 含真实账号、局部密钥、本机绝对路径或诊断输出的个人说明 `README-WCE_FREE.md`；若要公开，需另做脱敏和事实复核。
+- 含真实账号、局部密钥、本机绝对路径或诊断输出的个人材料；若要公开，需另做脱敏和事实复核。
 - 用户证书、私钥、令牌、环境文件和与本机账号关联的截图、录屏、压缩包。
 
 根目录 `.gitignore` 已增强对 `tmp/`、本地模型、数据库、私钥容器和个人说明的忽略；前端也有自己的依赖与构建忽略规则。忽略规则只影响通常的 Git 添加，不会清理既有 Git 历史，也无法阻止 `git add -f`、手工拷贝或 ZIP 打包泄露。当前副本不应在未经审查时直接整目录上传。
@@ -326,7 +328,7 @@ npm run generate
 
 ### 13.3 许可证与权属
 
-本机根目录未发现明确的项目许可证文件；不应自行假定该项目或所有历史来源均可按任意协议再分发。应核实原始项目及本地改动的权属、第三方库/二进制、模型、字体和前端素材的许可与署名要求；`THIRD_PARTY_NOTICES.md` 不必然覆盖所有组件。由权利人确定合适的项目许可证后再发布。
+本机根目录未发现明确的项目许可证文件；不应自行假定该项目或所有历史来源均可按任意协议再分发。应核实原始项目及本地改动的权属、第三方库/二进制、模型、字体和前端素材的许可与署名要求；本文第三方声明不必然覆盖所有组件。由权利人确定合适的项目许可证后再发布。
 
 ## 14. 常见故障排查
 
@@ -369,7 +371,7 @@ npm run generate
 - `src/wechat_decrypt_tool/session_last_message.py`：会话摘要和快照元数据。
 - `src/wechat_decrypt_tool/routers/keys.py`、`key_service.py`：密钥工作流及手动 Hook 门禁。
 - `tests/test_wce_free_refresh.py`、`tests/test_wce_free_packaged_imports.py`：实时和项目内依赖回归测试。
-- `.gitignore`、`THIRD_PARTY_NOTICES.md`：本地文件忽略规则及部分第三方公告。
+- `.gitignore`：本地文件忽略规则；第三方公告见本文第 18 节。
 
 这些历史文件中有些仍可能包含原始研究上下文、外部路径或版本特定信息；公开前应分别审查。本机的个人化说明和原始调查材料不应直接复制到公开仓库。
 
@@ -382,3 +384,66 @@ npm run generate
 - **Hook**：对运行程序的行为或调用进行拦截/介入；本项目的手动取密钥流程会先关闭并重启微信，风险高于普通读取。
 - **WCE_FREE**：本次本地替代实现的名称；不意味着所有上游功能、原生组件或安全封装完全等价。
 
+## 17. WCE_FREE 本机历史记录补充
+
+本节整合此前根目录的本机记录。以下数字和行为是 2026 年 11 月 12–13 日对特定环境与样本的历史记录，并非本次重新测试结果。原记录中的账号标识、密钥、个人路径和消息相关数据不写入本报告。当前代码有后续变动时，应以当前源码为准。
+
+### 17.1 本地使用和主要实现
+
+桌面入口为根目录 `启动桌面版.bat`；它使用项目内虚拟环境、已安装的 Electron 和 `frontend/.output/public`，默认通过本机 10399 端口启动后端。浏览器可访问 `http://127.0.0.1:10399/`，健康检查为 `/api/health`。前端源码修改后应执行 `npm --prefix frontend run generate`，重新打开桌面窗口以加载新资源。其他安装、启动与开发步骤见根目录 `README.md`。
+
+本地模式使用 `WCE_FREE_BACKEND`、`WCE_FREE_DECRYPT` 和 `WCE_FREE_OUTPUT_DIR`。数据库模块对源库逐页处理、对结果执行 SQLite 检查，并将副本放在应用输出目录；数据库源适配使用 SQLite 查询解密副本。实时服务读取源数据库及 WAL，维护应用自己的快照并通过 SSE 传递变更。相关代码包括 `wce_free_backend.py`、`wce_free_realtime.py`、`wce_free_realtime_service.py`、`wce_free_integrity.py`，以及对应聊天和朋友圈路由。
+
+密钥获取历史记录包括：普通流程定位微信 4.x 的数据库目录，使用 V4 内存扫描及数据库校验候选密钥；成功的数据库密钥可写入应用缓存。图片密钥属于独立数据，历史记录曾出现数据库密钥恢复后图片密钥缺失，随后从备份恢复的情况。不能把那次结果当成图片密钥可自动重建的证明，也不应为了复测删除现有密钥。
+
+### 17.2 数据库、导出和语音的历史对照
+
+2026 年 11 月 12 日的单机记录中，本地实现处理 43/43 个数据库，耗时约 25.4 秒；对照实现处理 40/40 个，约 16.3 秒。按当时的比较规则，39 个库逐字节一致；`session.db` 的差异来自对照路径构建的派生缓存表。另有 3 个 FTS 库在本地路径中处理并通过当时的 SQLite 检查。这些数字只适用于该次数据、版本和检查方法。
+
+同日的导出对拍固定了导出时间和 ID，以同一套业务代码分别读取两份数据库：记录中 JSON 的 13 个文件、HTML 的 45 个文件分别逐文件一致。该对拍不能证明所有消息类型或 HTML 交互功能一致。当前本地 HTML 运行时代码包含占位实现；本地摘要格式也不是原厂数字签名。
+
+语音记录使用 `zipformer-small-ctc-int8`：模型文件约 28.7 MB，另有约 114 KB 的词表。所用组件包括 `sherpa-onnx`、`av`、`pysilk-mod` 和 OpenCC；历史记录中 6 条样本的底层识别和 3 条样本的应用服务调用均得到非空结果。样本量很小，不能推断全部音频、识别质量或其他机器均可用。模型获取取决于网络和下载源，不应将某次网络超时视作所有环境的固定结论。
+
+### 17.3 朋友圈、实时与媒体排查
+
+历史记录列出的朋友圈接线调整包括：从账号缓存解析源目录、统一解密输出目录、让本地模式使用自身数据源、将 `sns.db` 加入监听，以及为增量刷新接入本地快照。文件通知之外还配置了基于文件元数据变化的轮询；代码实际行为以当前实现为准。历史记录中的朋友圈全量任务为占位结果，不能把显示完成当成执行了原版全量缓存同步。
+
+排查中还记录了图片密钥缺失导致媒体请求失败，以及 WAL 同步在无变化时反复执行昂贵操作的问题；后者通过减少无变化轮次的密钥计算和数据库扫描得到改善。当时的本机样本记录朋友圈定向轮询约由 0.85 秒降至 0.06 秒，全量空闲轮询约由 0.82 秒降至 0.006 秒。这些是特定机器的观察值，不是性能保证。
+
+历史记录列有朋友圈 WAL 自测 7/7、自动同步自测 6/6、综合冒烟 49 项通过，以及少量真实媒体和本地语音样本的成功结果。它没有完整观察真实微信端新增朋友圈后自动出现在工具内的全过程；不能用模拟 WAL 或 SSE 就绪事件代替在线端到端验证。旧记录中认为部分同步端点仍走原生路径的描述已过时：当前聊天和朋友圈增量入口接有本地快照分支，应以对应路由和服务代码判断具体效果。
+
+### 17.4 历史验证脚本
+
+历史记录曾使用 `tools/wce_free_full_run.py`、`tools/compare_backends.py`、`tools/wce_free_realtime_selftest.py`、`tools/wce_free_realtime_glue_test.py`、`tools/wce_free_asr_check.py`、`tools/wce_free_asr_service_check.py`、`tools/wce_free_export_diff.py`、`tools/wce_free_sns_tail_test.py`、`tools/wce_free_sns_autosync_test.py` 和 `tools/wce_free_feature_smoke.py`。这些脚本及其测试数据的存在、参数和适用性需要运行前逐一核实；历史结果不等于现在仍可直接复现。`WCE_FREE_EXPORT_TIME` 和 `WCE_FREE_EXPORT_ID` 曾用于固定对拍中的可变字段。
+
+## 18. 第三方声明
+
+以下保留根目录原第三方声明的内容；所列事项并不代表已覆盖全部依赖和分发要求。
+
+### Third-Party Notices
+
+#### Optional local voice transcription
+
+The optional local voice transcription feature uses the following Python packages:
+
+| Package | Upstream project | License |
+| --- | --- | --- |
+| `faster-whisper` | https://github.com/SYSTRAN/faster-whisper | MIT |
+| `CTranslate2` | https://github.com/OpenNMT/CTranslate2 | MIT |
+| `PyAV` | https://github.com/PyAV-Org/PyAV | BSD-3-Clause |
+| `OpenCC Python Reimplemented` | https://github.com/yichen0831/opencc-python | Apache-2.0 |
+| `ONNX Runtime` | https://github.com/microsoft/onnxruntime | MIT |
+| `Hugging Face tokenizers` | https://github.com/huggingface/tokenizers | Apache-2.0 |
+
+Whisper model weights are not included in this repository or its pull request. Users provide or download model weights separately and must follow the selected model's license and usage terms.
+
+#### Optional macOS WCDB passphrase capture
+
+The optional Apple Silicon LLDB capture workflow adapts the breakpoint and
+register-inspection approach from
+[`TANGandXUE/wcdb-key-tool`](https://github.com/TANGandXUE/wcdb-key-tool),
+which is distributed under the MIT License. The integration adds target
+database validation, transaction recovery, signature verification, and
+privacy-preserving diagnostics; it does not bundle user databases or keys.
+The complete upstream license text is included at
+`docs/licenses/wcdb-key-tool-MIT.txt`.

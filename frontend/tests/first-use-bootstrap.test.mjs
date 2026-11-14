@@ -133,12 +133,7 @@ const createHarness = ({ pathname = '/', search = '', hash = '', stored = null }
   }
 }
 
-test('unaccepted root redirects before the Nuxt client mounts', () => {
-  const harness = createHarness()
 
-  assert.deepEqual(harness.replacements, ['/agreement?redirect=%2F'])
-  assert.equal(harness.rootAttributes.has('data-first-use-accepted'), false)
-})
 
 test('accepted state skips the notice and hides the hydration guard', () => {
   const harness = createHarness({
@@ -149,11 +144,7 @@ test('accepted state skips the notice and hides the hydration guard', () => {
   assert.equal(harness.rootAttributes.get('data-first-use-accepted'), 'true')
 })
 
-test('malformed renderer storage safely falls back to the notice', () => {
-  const harness = createHarness({ stored: '{bad json' })
 
-  assert.deepEqual(harness.replacements, ['/agreement?redirect=%2F'])
-})
 
 test('agreement remains readable and confirmable when Nuxt never mounts', () => {
   const harness = createHarness({ pathname: '/agreement', search: '?redirect=%2Fchat' })

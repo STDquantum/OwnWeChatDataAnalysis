@@ -673,7 +673,6 @@ const refreshVoicePanel = async () => {
   try {
     await Promise.all([
       messageState.refreshVoiceTranscriptionStatus({ force: true }),
-      messageState.refreshNativeVoiceTranscriptionStatus({ force: true })
     ])
     if (!voicePanelContextStillCurrent(context)) return
     if (context.account) {
@@ -1224,12 +1223,10 @@ watch([
 ], (opened) => {
   if (opened.some(Boolean)) groupMembersSidebarOpen.value = false
 })
-const openAiPage = () => navigateTo('/ai')
 
 const chatState = {
   groupMembersSidebarOpen,
   toggleGroupMembersSidebar,
-  openAiPage,
   chatAccounts,
   selectedAccount,
   availableAccounts,

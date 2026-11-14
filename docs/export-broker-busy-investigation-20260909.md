@@ -76,7 +76,7 @@
 验证命令（仓库根目录下，`--basetemp` 应选择新的测试目录）：
 
 ```powershell
-.venv/Scripts/python.exe -m pytest tests/test_native_core_broker_lifecycle.py tests/test_native_core_export_integration.py tests/test_chat_export_cancel_responsiveness.py tests/test_native_core_voice_asr.py tests/test_native_core_realtime.py -q --basetemp tmp/pytest-export-busy-check
+.venv/Scripts/python.exe -m pytest tests/test_native_core_broker_lifecycle.py tests/test_native_core_export_integration.py tests/test_chat_export_cancel_responsiveness.py tests/test_native_core_realtime.py -q --basetemp tmp/pytest-export-busy-check
 ```
 
 结果：85 passed，4 subtests passed。

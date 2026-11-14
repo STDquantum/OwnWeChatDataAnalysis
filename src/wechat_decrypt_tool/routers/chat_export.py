@@ -5,11 +5,10 @@ from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field
 
 from ..chat_export_service import CHAT_EXPORT_MANAGER, get_chat_export_targets_preview
 from ..chat_incremental_export import ChatIncrementalError
-from ..native_core_export import decode_export_content_key, erase_export_content_key
 from ..path_fix import PathFixRoute
 from ..voice_transcription import VoiceTranscriptionError, get_voice_transcription_service
 
@@ -75,11 +74,6 @@ class ChatExportCreateRequest(BaseModel):
         description="隐私模式导出：隐藏会话/用户名/内容，不打包头像与媒体",
     )
     file_name: Optional[str] = Field(None, description="导出 zip 文件名（可选，不含/含 .zip 都可）")
-    encrypt: bool = Field(False, description="是否使用 WEC1 加密最终导出文件")
-    content_key_base64: Optional[SecretStr] = Field(
-        None,
-        description="WEC1 的 32 字节 Base64 内容密钥；仅 encrypt=true 时使用",
-    )
     transcribe_voice: bool = Field(False, description="使用本地 Whisper 将语音消息转成中文并写入导出文件")
     output_mode: ExportOutputMode = Field("zip", description="输出方式：zip=全量压缩包；folder=可持续更新目录")
     folder_name: Optional[str] = Field(None, description="增量导出根目录名")
@@ -98,8 +92,6 @@ async def create_chat_export(req: ChatExportCreateRequest):
             raise HTTPException(status_code=413, detail={"code": "incremental_baseline_too_large", "message": "增量基线过大。"})
     if len(req.missing_files) > 100_000:
         raise HTTPException(status_code=413, detail={"code": "incremental_missing_files_too_many", "message": "缺失文件清单过大。"})
-    if req.output_mode == "folder" and req.encrypt:
-        raise HTTPException(status_code=400, detail={"code": "incremental_encryption_unsupported", "message": "增量目录不支持整包加密，请使用 ZIP 全量导出。"})
     if req.transcribe_voice and not req.privacy_mode:
         try:
             await asyncio.to_thread(get_voice_transcription_service().ensure_available)
@@ -108,13 +100,6 @@ async def create_chat_export(req: ChatExportCreateRequest):
                 status_code=503,
                 detail={"code": exc.code, "message": exc.user_message},
             ) from exc
-    try:
-        content_key = decode_export_content_key(
-            req.content_key_base64.get_secret_value() if req.content_key_base64 else None,
-            enabled=bool(req.encrypt),
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
     try:
         job = CHAT_EXPORT_MANAGER.create_job(
             account=req.account,
@@ -135,8 +120,6 @@ async def create_chat_export(req: ChatExportCreateRequest):
             html_page_size=req.html_page_size,
             privacy_mode=req.privacy_mode,
             file_name=req.file_name,
-            encrypt=bool(req.encrypt),
-            content_key=content_key,
             transcribe_voice=req.transcribe_voice,
             output_mode=req.output_mode,
             folder_name=req.folder_name,
@@ -147,14 +130,9 @@ async def create_chat_export(req: ChatExportCreateRequest):
             recheck_media=bool(req.recheck_media),
         )
     except ChatIncrementalError as e:
-        erase_export_content_key(content_key)
         raise HTTPException(status_code=409, detail={"code": e.code, "message": str(e)}) from e
     except ValueError as e:
-        erase_export_content_key(content_key)
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception:
-        erase_export_content_key(content_key)
-        raise
     return {"status": "success", "job": job.to_public_dict()}
 
 
@@ -203,7 +181,7 @@ async def download_chat_export(export_id: str):
         raise HTTPException(status_code=409, detail="Export not ready.")
     return FileResponse(
         str(job.zip_path),
-        media_type="application/octet-stream" if job.zip_path.suffix.lower() == ".wec" else "application/zip",
+        media_type="application/zip",
         filename=job.zip_path.name,
     )
 

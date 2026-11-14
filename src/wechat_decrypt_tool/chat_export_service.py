@@ -32,7 +32,7 @@ from .chat_helpers import (
     _decode_message_content,
     _decode_sqlite_text,
     _extract_md5_from_packed_info,
-    _extract_voice_transcript_from_packed_info,
+
     _extract_sender_from_group_xml,
     _extract_xml_attr,
     _extract_xml_tag_or_attr,
@@ -93,10 +93,6 @@ from .export_integrity import export_css as _native_export_css
 from .export_integrity import load_wce_integrity_native
 from .export_integrity import write_active_html_zip_integrity
 from .export_integrity import write_zip_integrity_sidecars
-from .native_core_export import (
-    encrypt_export_file_and_remove_source,
-    erase_export_content_key,
-)
 from .native_core_telemetry import record_product_event
 from .xlsx_export import build_xlsx_workbook
 from .wcdb_realtime import (
@@ -1516,7 +1512,6 @@ class ExportJob:
     options: dict[str, Any] = field(default_factory=dict)
     progress: ExportProgress = field(default_factory=ExportProgress)
     cancel_requested: bool = False
-    content_key: Optional[bytearray] = field(default=None, repr=False)
     voice_cache_generation: Optional[int] = field(default=None, repr=False)
 
     def to_public_dict(self) -> dict[str, Any]:
@@ -1655,8 +1650,6 @@ class ChatExportManager:
         html_page_size: int = 1000,
         privacy_mode: bool,
         file_name: Optional[str],
-        encrypt: bool = False,
-        content_key: bytearray | None = None,
         transcribe_voice: bool = False,
         output_mode: ExportOutputMode = "zip",
         folder_name: Optional[str] = None,
@@ -1666,11 +1659,7 @@ class ChatExportManager:
         repair_usernames: Optional[list[str]] = None,
         recheck_media: bool = False,
     ) -> ExportJob:
-        if bool(encrypt) != (content_key is not None):
-            raise ValueError("encrypted chat export requires one validated content key")
         output_mode_norm: ExportOutputMode = "folder" if str(output_mode or "zip") == "folder" else "zip"
-        if output_mode_norm == "folder" and bool(encrypt):
-            raise ValueError("增量目录不支持整包加密，请使用 ZIP 全量导出。")
         account_dir = _resolve_account_dir(account)
         source_requested = _normalize_chat_source(source, default="auto")
         source_norm = source_requested
@@ -1794,7 +1783,6 @@ class ChatExportManager:
                 "htmlPageSize": int(html_page_size) if int(html_page_size or 0) > 0 else int(html_page_size or 0),
                 "privacyMode": bool(privacy_mode),
                 "fileName": str(file_name or "").strip(),
-                "encrypted": bool(encrypt),
                 "transcribeVoice": bool(transcribe_voice),
                 **(
                     {
@@ -1818,7 +1806,6 @@ class ChatExportManager:
                     else {}
                 ),
             },
-            content_key=content_key,
             voice_cache_generation=voice_cache_generation,
         )
 
@@ -1858,8 +1845,6 @@ class ChatExportManager:
             t.start()
         except Exception:
             release_voice_model_activity(voice_activity_key)
-            erase_export_content_key(job.content_key)
-            job.content_key = None
             with self._lock:
                 job.status = "error"
                 job.error = "导出任务启动失败。"
@@ -1902,8 +1887,6 @@ class ChatExportManager:
             outcome = "export_failed"
         finally:
             release_voice_model_activity(voice_activity_key or "")
-            erase_export_content_key(job.content_key)
-            job.content_key = None
             if report_outcome and outcome is not None:
                 record_product_event(outcome)
 
@@ -1919,11 +1902,7 @@ class ChatExportManager:
         include_media: bool,
         media_kinds: list[MediaKind],
         message_types: list[str],
-        encrypt: bool = False,
-        content_key: bytearray | None = None,
     ) -> ExportJob:
-        if bool(encrypt) != (content_key is not None):
-            raise ValueError("encrypted chat export requires one validated content key")
         if export_format not in {"html", "json", "txt", "excel"}:
             raise ValueError(f"Unsupported export format: {export_format}")
         prepared = [copy.deepcopy(item) for item in conversations if isinstance(item, dict)]
@@ -1951,12 +1930,10 @@ class ChatExportManager:
                 "htmlPageSize": 1000,
                 "privacyMode": False,
                 "fileName": str(file_name or "").strip(),
-                "encrypted": bool(encrypt),
                 "transcribeVoice": False,
                 "_archiveTitle": str(title or "").strip() or "聊天记录",
                 "_preparedConversations": prepared,
             },
-            content_key=content_key,
         )
         self._run_job_safe(job, Path(account_dir), report_outcome=False)
         return job
@@ -2051,8 +2028,6 @@ class ChatExportManager:
             raise ValueError(f"Unsupported export format: {export_format_raw}")
         export_format: ExportFormat = export_format_raw  # type: ignore[assignment]
         output_mode: ExportOutputMode = "folder" if str(opts.get("outputMode") or "zip") == "folder" else "zip"
-        if output_mode == "folder" and job.content_key is not None:
-            raise ValueError("增量目录不支持整包加密，请使用 ZIP 全量导出。")
         include_hidden = bool(opts.get("includeHidden"))
         include_official = bool(opts.get("includeOfficial"))
         include_media = bool(opts.get("includeMedia"))
@@ -2474,7 +2449,6 @@ class ChatExportManager:
             job.missing_media_keys.clear()
         _safe_trace(trace, "progress_initialized", conversationCount=len(target_usernames))
 
-        encrypted_output_path: Optional[Path] = None
         try:
             if tmp_zip.exists():
                 try:
@@ -3689,19 +3663,6 @@ class ChatExportManager:
                         f"有 {len(folder_context.unresolved_missing_owner_keys)} 个缺失文件所属会话已不在当前数据源中，将在后续更新时继续尝试补回。"
                     )
                 job.warning = " ".join(warning_parts)
-            elif job.content_key is not None:
-                final_out = final_zip.with_name(final_zip.name + ".wec")
-                if final_out.exists():
-                    final_out = final_out.with_name(
-                        f"{final_zip.stem}_{job.export_id}{final_zip.suffix}.wec"
-                    )
-                encrypted_output_path = final_out
-                encrypt_export_file_and_remove_source(
-                    tmp_zip,
-                    final_out,
-                    export_id=job.export_id,
-                    content_key=job.content_key,
-                )
             else:
                 if final_zip.exists():
                     final_zip = (exports_root / f"{final_zip.stem}_{job.export_id}{final_zip.suffix}").resolve()
@@ -3729,8 +3690,6 @@ class ChatExportManager:
                     tmp_zip.unlink()
             except Exception:
                 pass
-            if encrypted_output_path is not None:
-                encrypted_output_path.unlink(missing_ok=True)
             with self._lock:
                 job.status = "cancelled"
                 job.finished_at = time.time()
@@ -3743,10 +3702,8 @@ class ChatExportManager:
                 mediaMissing=job.progress.media_missing,
             )
         except Exception:
-            if job.content_key is not None or folder_context is not None:
+            if folder_context is not None:
                 tmp_zip.unlink(missing_ok=True)
-                if encrypted_output_path is not None:
-                    encrypted_output_path.unlink(missing_ok=True)
                 if job.staging_dir is not None and job.staging_dir.exists():
                     import shutil
 
@@ -4863,11 +4820,6 @@ def _parse_message_for_export(
             sender_username = xml_sender
 
     local_type = int(row.local_type or 0)
-    native_voice_transcript = (
-        _extract_voice_transcript_from_packed_info(row.packed_info_data)
-        if local_type == 34
-        else ""
-    )
     is_sent = bool(row.is_sent)
 
     render_type = "text"
@@ -5272,11 +5224,11 @@ def _parse_message_for_export(
         "videoUrl": video_url,
         "videoThumbUrl": video_thumb_url,
         "voiceLength": voice_length,
-        "voiceTranscript": native_voice_transcript,
-        "voiceTranscriptStatus": "success" if native_voice_transcript else "idle",
+        "voiceTranscript": "",
+        "voiceTranscriptStatus": "idle",
         "voiceTranscriptError": "",
         "voiceTranscriptLanguage": "",
-        "voiceTranscriptModel": "wechat-native" if native_voice_transcript else "",
+        "voiceTranscriptModel": "",
         "quoteUsername": quote_username,
         "quoteServerId": quote_server_id,
         "quoteType": quote_type,
@@ -8071,16 +8023,6 @@ def _attach_voice_transcript(
     if str(msg.get("renderType") or "").strip() != "voice":
         return
 
-    native_transcript = str(msg.get("voiceTranscript") or "").strip()
-    if msg.get("voiceTranscriptStatus") == "success" and native_transcript:
-        stats = report.setdefault(
-            "voiceTranscription",
-            {"success": 0, "failed": 0, "cached": 0, "native": 0},
-        )
-        stats["success"] = int(stats.get("success") or 0) + 1
-        stats["native"] = int(stats.get("native") or 0) + 1
-        return
-
     server_id = int(msg.get("serverId") or 0)
     if server_id <= 0:
         return
@@ -9122,8 +9064,6 @@ def export_prepared_chat_archive(
     include_media: bool,
     media_kinds: list[MediaKind],
     message_types: list[str],
-    encrypt: bool = False,
-    content_key: bytearray | None = None,
 ) -> ExportJob:
     """Export pre-parsed messages through the standard chat archive pipeline."""
     resolved_account_dir = Path(account_dir) if account_dir is not None else _resolve_account_dir(account)
@@ -9137,6 +9077,4 @@ def export_prepared_chat_archive(
         include_media=include_media,
         media_kinds=media_kinds,
         message_types=message_types,
-        encrypt=encrypt,
-        content_key=content_key,
     )
