@@ -4,7 +4,6 @@ from functools import lru_cache
 import hashlib
 import html
 import ipaddress
-import mimetypes
 import os
 import sqlite3
 import subprocess
@@ -18,7 +17,7 @@ from urllib.parse import urlparse
 import requests
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel, Field, StrictStr, conint
+from pydantic import BaseModel, Field, conint
 
 from ..account_source_policy import account_prefers_decrypted_snapshot
 from ..avatar_cache import (
@@ -81,7 +80,6 @@ from ..chat_helpers import (
 from ..path_fix import PathFixRoute
 from ..perf_trace import create_perf_trace
 from ..runtime_settings import remote_calls_enabled
-from ..wcdb_realtime import WCDB_REALTIME, exec_query as _wcdb_exec_query, get_avatar_urls as _wcdb_get_avatar_urls
 from ..voice_transcription import (
     VOICE_MODEL_DOWNLOAD_MANAGER,
     VOICE_TRANSCRIPTION_BATCH_MANAGER,
@@ -342,78 +340,6 @@ def _resolve_video_path_from_weflow_index(
     return None
 
 
-_REALTIME_VIDEO_HARDLINK_CACHE_TTL_SECONDS = 120.0
-_REALTIME_VIDEO_HARDLINK_CACHE: dict[tuple[str, str], tuple[float, str]] = {}
-
-
-def _sql_quote(value: str) -> str:
-    return "'" + str(value or "").replace("'", "''") + "'"
-
-
-def _resolve_video_file_token_from_realtime_hardlink(account_dir: Path, md5: str) -> str:
-    """Resolve XML video md5 to the real local msg/video basename via encrypted hardlink.db."""
-    md5_norm = _normalize_video_lookup_key(md5)
-    if not md5_norm:
-        return ""
-
-    cache_key = (str(account_dir.name), md5_norm)
-    now = time.monotonic()
-    cached = _REALTIME_VIDEO_HARDLINK_CACHE.get(cache_key)
-    if cached and (now - cached[0]) < _REALTIME_VIDEO_HARDLINK_CACHE_TTL_SECONDS:
-        return cached[1]
-
-    resolved = ""
-    try:
-        conn = WCDB_REALTIME.ensure_connected(account_dir, timeout=5.0)
-        hardlink_db_path = Path(conn.db_storage_dir) / "hardlink" / "hardlink.db"
-        if not hardlink_db_path.exists():
-            return ""
-        md5_lit = _sql_quote(md5_norm)
-        sql = (
-            "SELECT md5, file_name, file_size, modify_time, dir1, dir2 "
-            "FROM video_hardlink_info_v4 "
-            f"WHERE md5 = {md5_lit} OR file_name LIKE '%' || {md5_lit} || '%' "
-            "ORDER BY modify_time DESC, dir1 DESC, rowid DESC LIMIT 1"
-        )
-        rows = _wcdb_exec_query(conn.handle, kind="hardlink", path=str(hardlink_db_path), sql=sql) or []
-        if rows:
-            file_name = str((rows[0] or {}).get("file_name") or "").strip()
-            resolved = _normalize_video_lookup_key(file_name) or file_name.lower()
-    except Exception:
-        resolved = ""
-
-    _REALTIME_VIDEO_HARDLINK_CACHE[cache_key] = (now, resolved)
-    return resolved
-
-
-def _resolve_video_path_from_realtime_hardlink(
-    *,
-    account_dir: Path,
-    md5: str,
-    wxid_dir: Optional[Path],
-    db_storage_dir: Optional[Path],
-    want_thumb: bool,
-) -> tuple[Optional[Path], str]:
-    token = _resolve_video_file_token_from_realtime_hardlink(account_dir, md5)
-    if not token:
-        return None, ""
-    path = _resolve_video_path_from_weflow_index(
-        md5=token,
-        wxid_dir=wxid_dir,
-        db_storage_dir=db_storage_dir,
-        want_thumb=want_thumb,
-    )
-    if path is not None:
-        return path, token
-    path = _fast_probe_video_path_by_md5(
-        md5=token,
-        wxid_dir=wxid_dir,
-        db_storage_dir=db_storage_dir,
-        want_thumb=want_thumb,
-    )
-    return path, token
-
-
 def _build_cached_media_response(request: Optional[Request], data: bytes, media_type: str) -> Response:
     payload = bytes(data or b"")
     etag = f'"{hashlib.sha1(payload).hexdigest()}"'
@@ -473,13 +399,12 @@ def _resolve_avatar_remote_url(
     *,
     account_dir: Path,
     username: str,
-    prefer_realtime: bool = True,
 ) -> str:
     u = str(username or "").strip()
     if not u:
         return ""
 
-    # 1) contact.db first (cheap local lookup)
+    # contact.db 本地查找
     try:
         rows = _load_contact_rows(account_dir / "contact.db", [u])
         row = rows.get(u)
@@ -488,18 +413,6 @@ def _resolve_avatar_remote_url(
             return normalize_avatar_source_url(raw)
     except Exception:
         pass
-
-    # 2) WCDB fallback (more complete on enterprise/openim IDs)
-    if prefer_realtime:
-        try:
-            wcdb_conn = WCDB_REALTIME.ensure_connected(account_dir)
-            with wcdb_conn.lock:
-                mp = _wcdb_get_avatar_urls(wcdb_conn.handle, [u])
-            wa = str(mp.get(u) or "").strip()
-            if wa.lower().startswith(("http://", "https://")):
-                return normalize_avatar_source_url(wa)
-        except Exception:
-            pass
 
     return ""
 
@@ -1320,11 +1233,10 @@ async def get_chat_avatar(username: str, account: Optional[str] = None, source: 
     finally:
         conn.close()
 
-    # 2) Fallback: remote avatar URL (contact/WCDB), cache by URL.
+    # 2) Fallback: remote avatar URL (contact.db), cache by URL.
     remote_url = _resolve_avatar_remote_url(
         account_dir=account_dir,
         username=user_key,
-        prefer_realtime=requested_source != "decrypted",
     )
     trace("remote-url:resolved", hasRemoteUrl=bool(remote_url))
     if remote_url and is_avatar_cache_enabled():
@@ -1691,151 +1603,7 @@ def _lookup_image_md5_by_server_id_from_messages(account_dir_str: str, server_id
     return ""
 
 
-def _quote_sql_identifier(value: str) -> str:
-    return '"' + str(value or "").replace('"', '""') + '"'
 
-
-def _pick_row_value(row: dict[str, Any], *names: str) -> Any:
-    if not isinstance(row, dict):
-        return None
-    lowered = {str(k).lower(): v for k, v in row.items()}
-    for name in names:
-        key = str(name or "").lower()
-        if key in lowered:
-            return lowered[key]
-    return None
-
-
-def _iter_realtime_message_db_paths_for_lookup(account_dir: Path, username: str) -> list[Path]:
-    db_storage_dir = _resolve_account_db_storage_dir(account_dir)
-    if db_storage_dir is None:
-        return []
-    message_dir = Path(db_storage_dir) / "message"
-    try:
-        if not message_dir.exists() or not message_dir.is_dir():
-            return []
-    except Exception:
-        return []
-
-    normal: list[Path] = []
-    biz: list[Path] = []
-    other: list[Path] = []
-    try:
-        for p in message_dir.iterdir():
-            try:
-                if not p.is_file():
-                    continue
-            except Exception:
-                continue
-            name = p.name.lower()
-            if re.match(r"^message(_\d+)?\.db$", name):
-                normal.append(p)
-            elif re.match(r"^biz_message(_\d+)?\.db$", name):
-                biz.append(p)
-            elif name.endswith(".db") and "message" in name:
-                other.append(p)
-    except Exception:
-        return []
-
-    normal.sort(key=lambda x: x.name.lower())
-    biz.sort(key=lambda x: x.name.lower())
-    other.sort(key=lambda x: x.name.lower())
-    return (biz + normal + other) if str(username or "").strip().startswith("gh_") else (normal + biz + other)
-
-
-@lru_cache(maxsize=4096)
-def _lookup_image_md5_by_server_id_from_realtime_messages(account_dir_str: str, server_id: int, username: str) -> str:
-    account_dir_str = str(account_dir_str or "").strip()
-    username = str(username or "").strip()
-    if not account_dir_str or not username:
-        return ""
-
-    try:
-        sid = int(server_id or 0)
-    except Exception:
-        sid = 0
-    if not sid:
-        return ""
-
-    try:
-        table_name = f"Msg_{hashlib.md5(username.encode()).hexdigest()}"
-    except Exception:
-        return ""
-
-    account_dir = Path(account_dir_str)
-    try:
-        rt_conn = WCDB_REALTIME.ensure_connected(account_dir, timeout=3.0)
-    except Exception:
-        return ""
-
-    table_literal = _sql_quote(table_name)
-    table_sql = (
-        "SELECT name FROM sqlite_master "
-        f"WHERE type = 'table' AND lower(name) = lower({table_literal}) LIMIT 1"
-    )
-    sid_lit = str(int(sid))
-
-    for db_path in _iter_realtime_message_db_paths_for_lookup(account_dir, username):
-        try:
-            with rt_conn.lock:
-                table_rows = _wcdb_exec_query(rt_conn.handle, kind="message", path=str(db_path), sql=table_sql) or []
-        except Exception:
-            continue
-        actual_table = ""
-        for item in table_rows:
-            if isinstance(item, dict):
-                actual_table = str(_pick_row_value(item, "name") or "").strip()
-                if actual_table:
-                    break
-        if not actual_table:
-            continue
-
-        quoted_table = _quote_sql_identifier(actual_table)
-        sql = (
-            "SELECT local_type, message_content, compress_content, "
-            "hex(packed_info_data) AS packed_info_hex "
-            f"FROM {quoted_table} "
-            f"WHERE server_id = {sid_lit} "
-            "ORDER BY create_time DESC, local_id DESC LIMIT 1"
-        )
-        try:
-            with rt_conn.lock:
-                rows = _wcdb_exec_query(rt_conn.handle, kind="message", path=str(db_path), sql=sql) or []
-        except Exception:
-            continue
-        if not rows or not isinstance(rows[0], dict):
-            continue
-
-        row = rows[0]
-        try:
-            local_type = int(_pick_row_value(row, "local_type") or 0)
-        except Exception:
-            local_type = 0
-        if local_type != 3:
-            continue
-
-        packed_hex = str(_pick_row_value(row, "packed_info_hex") or "").strip()
-        packed_bytes = b""
-        if packed_hex:
-            try:
-                packed_bytes = bytes.fromhex(packed_hex)
-            except Exception:
-                packed_bytes = b""
-
-        md5 = _extract_md5_from_packed_info(packed_bytes)
-        if not md5:
-            text = "\n".join(
-                str(_pick_row_value(row, key) or "")
-                for key in ("message_content", "compress_content")
-            )
-            found = re.search(r"(?i)([0-9a-f]{32})", text)
-            md5 = found.group(1) if found else ""
-
-        md5_norm = str(md5 or "").strip().lower()
-        if _is_valid_md5(md5_norm):
-            return md5_norm
-
-    return ""
 
 
 def _extract_image_cdn_info_from_xml(xml_text: str) -> dict[str, str]:
@@ -1861,7 +1629,7 @@ def _extract_image_cdn_info_from_xml(xml_text: str) -> dict[str, str]:
 def _lookup_image_cdn_download_info(account_dir_str: str, server_id: int, username: str) -> dict[str, str]:
     """按 server_id 从消息库取图片消息(local_type=3)的 XML，解析出 CDN 原图的 fileid + aeskey。
 
-    先查静态 ``message_*.db``（解密/导入的账号），再查实时 WCDB（在线消息）。
+    查静态 ``message_*.db``（解密/导入的账号）。
     """
     account_dir_str = str(account_dir_str or "").strip()
     username = str(username or "").strip()
@@ -1915,59 +1683,6 @@ def _lookup_image_cdn_download_info(account_dir_str: str, server_id: int, userna
         if info:
             return info
 
-    # 2) 实时 WCDB
-    try:
-        rt_conn = WCDB_REALTIME.ensure_connected(account_dir, timeout=3.0)
-    except Exception:
-        rt_conn = None
-    if rt_conn is not None:
-        table_literal = _sql_quote(table_name)
-        table_sql = (
-            "SELECT name FROM sqlite_master "
-            f"WHERE type = 'table' AND lower(name) = lower({table_literal}) LIMIT 1"
-        )
-        sid_lit = str(int(sid))
-        for db_path in _iter_realtime_message_db_paths_for_lookup(account_dir, username):
-            try:
-                with rt_conn.lock:
-                    table_rows = _wcdb_exec_query(rt_conn.handle, kind="message", path=str(db_path), sql=table_sql) or []
-            except Exception:
-                continue
-            actual_table = ""
-            for item in table_rows:
-                if isinstance(item, dict):
-                    actual_table = str(_pick_row_value(item, "name") or "").strip()
-                    if actual_table:
-                        break
-            if not actual_table:
-                continue
-            quoted_table = _quote_sql_identifier(actual_table)
-            sql = (
-                "SELECT local_type, message_content, compress_content "
-                f"FROM {quoted_table} WHERE server_id = {sid_lit} "
-                "ORDER BY create_time DESC, local_id DESC LIMIT 1"
-            )
-            try:
-                with rt_conn.lock:
-                    rows = _wcdb_exec_query(rt_conn.handle, kind="message", path=str(db_path), sql=sql) or []
-            except Exception:
-                continue
-            if not rows or not isinstance(rows[0], dict):
-                continue
-            row = rows[0]
-            try:
-                if int(_pick_row_value(row, "local_type") or 0) != 3:
-                    continue
-            except Exception:
-                continue
-            info = _extract_image_cdn_info_from_xml(
-                _decode_message_content(
-                    _pick_row_value(row, "compress_content"),
-                    _pick_row_value(row, "message_content"),
-                )
-            )
-            if info:
-                return info
     return {}
 
 
@@ -2531,20 +2246,12 @@ async def get_chat_image(
     trace("request:start")
 
     # Prefer the original image message's packed md5 when resolving a quote by server_id.
-    # For realtime/live messages the decrypted output DB can lag behind db_storage, so also
-    # query the live message shard before falling back to message_resource.db.
     if server_id and not (fetch_remote and (md5 or file_id)):
         md5_from_msg = ""
-        md5_from_realtime = ""
         if username:
             md5_from_msg = _lookup_image_md5_by_server_id_from_messages(
                 str(account_dir), int(server_id), str(username)
             )
-            if not md5_from_msg:
-                md5_from_realtime = _lookup_image_md5_by_server_id_from_realtime_messages(
-                    str(account_dir), int(server_id), str(username)
-                )
-                md5_from_msg = md5_from_realtime
         resource_md5 = "" if md5_from_msg else _lookup_resource_md5_by_server_id(str(account_dir), int(server_id), want_local_type=3)
         if md5_from_msg:
             md5 = md5_from_msg
@@ -2553,7 +2260,7 @@ async def get_chat_image(
         trace(
             "server-id:resolved",
             messageMd5Found=bool(md5_from_msg),
-            realtimeMessageMd5Found=bool(md5_from_realtime),
+            realtimeMessageMd5Found=False,
             resourceMd5Found=bool(resource_md5),
             finalMd5=str(md5 or ""),
         )
@@ -3333,24 +3040,6 @@ async def get_chat_video_thumb(
                 elapsedMsLocal=round((time.perf_counter() - fast_probe_started_at) * 1000.0, 1),
             )
 
-        if (not p) and (wxid_dir or db_storage_dir):
-            realtime_started_at = time.perf_counter()
-            p, resolved_token = await asyncio.to_thread(
-                _resolve_video_path_from_realtime_hardlink,
-                account_dir=account_dir,
-                md5=md5_norm,
-                wxid_dir=wxid_dir,
-                db_storage_dir=db_storage_dir,
-                want_thumb=True,
-            )
-            trace(
-                "source:realtime-hardlink",
-                found=bool(p),
-                resolvedToken=str(resolved_token or ""),
-                path=str(p or ""),
-                elapsedMsLocal=round((time.perf_counter() - realtime_started_at) * 1000.0, 1),
-            )
-
         allow_deep_scan = bool(deep_scan) or (not hardlink_has_video_table)
         if (not p) and wxid_dir and allow_deep_scan:
             deep_scan_started_at = time.perf_counter()
@@ -3572,23 +3261,6 @@ async def get_chat_video(
                 found=bool(p),
                 path=str(p or ""),
                 elapsedMsLocal=round((time.perf_counter() - fast_probe_started_at) * 1000.0, 1),
-            )
-        if (not p) and (wxid_dir or db_storage_dir):
-            realtime_started_at = time.perf_counter()
-            p, resolved_token = await asyncio.to_thread(
-                _resolve_video_path_from_realtime_hardlink,
-                account_dir=account_dir,
-                md5=md5_norm,
-                wxid_dir=wxid_dir,
-                db_storage_dir=db_storage_dir,
-                want_thumb=False,
-            )
-            trace(
-                "source:realtime-hardlink",
-                found=bool(p),
-                resolvedToken=str(resolved_token or ""),
-                path=str(p or ""),
-                elapsedMsLocal=round((time.perf_counter() - realtime_started_at) * 1000.0, 1),
             )
         allow_deep_scan = bool(deep_scan) or (not hardlink_has_video_table)
         if (not p) and wxid_dir and allow_deep_scan:

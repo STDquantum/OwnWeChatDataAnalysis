@@ -1313,8 +1313,28 @@ const pageSize = 20
 const apiBase = useApiBase()
 
 // 朋友圈导出（离线 ZIP）
+const SNS_EXPORT_FOLDER_KEY = 'wechat-sns-export-folder'
+const readSavedExportFolder = () => {
+  if (!process.client) return ''
+  try {
+    return String(window.localStorage.getItem(SNS_EXPORT_FOLDER_KEY) || '').trim()
+  } catch {
+    return ''
+  }
+}
+const persistExportFolder = (folderPath) => {
+  if (!process.client) return
+  try {
+    const normalized = String(folderPath || '').trim()
+    if (normalized) window.localStorage.setItem(SNS_EXPORT_FOLDER_KEY, normalized)
+    else window.localStorage.removeItem(SNS_EXPORT_FOLDER_KEY)
+  } catch { /* 隐私模式下本地存储不可用，不影响导出 */ }
+}
+const folderExportSupported = () =>
+  !!(process.client && (window?.wechatDesktop?.chooseDirectory || typeof window.showDirectoryPicker === 'function'))
+
 const exportFormat = ref('html')
-const exportOutputMode = ref('zip')
+const exportOutputMode = ref(folderExportSupported() ? 'folder' : 'zip')
 const exportResetBaseline = ref(false)
 const exportBaselineStatus = ref('unknown')
 const exportFormatOptions = [
@@ -1323,7 +1343,7 @@ const exportFormatOptions = [
   { value: 'txt', label: 'TXT', meta: '纯文本记录' },
   { value: 'excel', label: 'Excel', meta: '表格工作簿' }
 ]
-const exportFolder = ref('')
+const exportFolder = ref(readSavedExportFolder())
 const exportFolderHandle = ref(null)
 const exportSaveBusy = ref(false)
 const exportSaveMsg = ref('')
@@ -1681,6 +1701,11 @@ const openExportModal = () => {
   exportError.value = ''
   exportSearchQuery.value = ''
   exportFileName.value = ''
+  if (hasDesktopExportFolder.value) {
+    exportBaselineStatus.value = 'auto'
+  } else if (!hasWebExportFolder.value) {
+    exportBaselineStatus.value = 'unknown'
+  }
   exportSelectedUsernames.value = selectedSnsUser.value
     ? normalizeExportSelectedUsernames([selectedSnsUser.value])
     : []
@@ -1773,6 +1798,7 @@ const chooseExportFolder = async () => {
       if (result && !result.canceled && Array.isArray(result.filePaths) && result.filePaths.length > 0) {
         exportFolder.value = String(result.filePaths[0] || '').trim()
         exportFolderHandle.value = null
+        persistExportFolder(exportFolder.value)
         exportBaselineStatus.value = 'auto'
       }
       return
@@ -1802,6 +1828,7 @@ const chooseExportFolder = async () => {
 const clearExportFolderSelection = () => {
   exportFolder.value = ''
   exportFolderHandle.value = null
+  persistExportFolder('')
   exportBaselineStatus.value = 'unknown'
   resetExportSaveFeedback({ resetAutoSavedFor: true })
 }

@@ -201,8 +201,6 @@ class TestExcelExportFormat(unittest.TestCase):
             ):
                 output = manager._run_job(job, account_dir)
             with zipfile.ZipFile(output) as archive:
-                self.assertIn("_integrity/manifest.wce", archive.namelist())
-                self.assertIn("_integrity/signature.wce", archive.namelist())
                 self.assertIn("index.xlsx", archive.namelist())
                 self.assertIn("sns_wxid_alice.xlsx", archive.namelist())
                 _assert_workbook(self, archive.read("index.xlsx"))

@@ -23,7 +23,6 @@ from urllib.parse import urlparse
 from fastapi import HTTPException
 
 from .account_source_policy import source_metadata_prefers_decrypted_snapshot
-from .app_paths import get_output_databases_dir
 from .chat_accounts import list_chat_account_names, resolve_chat_account_context
 from .chat_helpers import _decode_message_content
 from .logging_config import get_logger

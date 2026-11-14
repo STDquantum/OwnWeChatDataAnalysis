@@ -12,7 +12,6 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import tempfile
 import time
 from pathlib import Path

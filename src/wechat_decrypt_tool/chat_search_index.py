@@ -17,7 +17,7 @@ from .chat_helpers import (
     _iter_message_db_paths,
 )
 from .logging_config import get_logger
-from .wcdb_realtime import resolve_account_native_wxid
+from .account_identity import resolve_account_native_wxid
 
 logger = get_logger(__name__)
 

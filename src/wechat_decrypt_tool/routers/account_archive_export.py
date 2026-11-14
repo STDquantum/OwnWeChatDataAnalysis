@@ -16,7 +16,6 @@ from pydantic import BaseModel, Field
 
 from ..chat_helpers import _resolve_account_dir
 from ..export_integrity import IntegrityZipWriter, write_zip_integrity_sidecars
-from ..native_core_telemetry import record_product_event
 from ..path_fix import PathFixRoute
 
 router = APIRouter(route_class=PathFixRoute)
@@ -456,7 +455,6 @@ def _run_account_archive_export(export_id: str, payload: dict[str, Any]) -> None
             zip_path=str(final_path),
             file_name=final_path.name,
         )
-        record_product_event("export_completed")
     except AccountArchiveCancelled:
         try:
             if tmp_path is not None and tmp_path.exists():
@@ -471,7 +469,6 @@ def _run_account_archive_export(export_id: str, payload: dict[str, Any]) -> None
         except Exception:
             pass
         _update_job(export_id, status="error", error=str(exc), message="Export failed.", detail="")
-        record_product_event("export_failed")
 
 
 @router.post("/api/account/archive_export", summary="Create account archive export job")

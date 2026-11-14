@@ -4,7 +4,7 @@ import json
 import re
 import sqlite3
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 
 _LEGACY_BACKUP_SUFFIX_RE = re.compile(
@@ -166,10 +166,80 @@ def resolve_account_self_rowid(
     return None, fallback_username
 
 
+def normalize_native_account_name(dir_name: Any) -> str:
+    """Strip a four-hex collision suffix appended to an account directory name.
+
+    A ``wxid_`` prefix is preserved along with its underscores; only the final
+    four-hex segment is removed.
+    """
+    trimmed = str(dir_name or "").strip()
+    if not trimmed:
+        return trimmed
+
+    if trimmed.lower().startswith("wxid_"):
+        suffix_match = re.match(
+            r"^(wxid_.+)_([0-9a-fA-F]{4})$", trimmed, flags=re.IGNORECASE
+        )
+        if suffix_match is not None:
+            return suffix_match.group(1)
+    suffix_match = re.match(r"^(.+)_([0-9a-fA-F]{4})$", trimmed)
+    return suffix_match.group(1) if suffix_match is not None else trimmed
+
+
+def _derive_native_wxid(
+    account: str, db_storage_dir: Optional[Path] = None
+) -> str:
+    candidates: list[str] = []
+    if db_storage_dir is not None:
+        try:
+            parent_name = Path(db_storage_dir).parent.name
+            if parent_name:
+                candidates.append(parent_name)
+        except Exception:
+            pass
+    candidates.append(str(account or ""))
+    for candidate in candidates:
+        normalized = normalize_native_account_name(candidate)
+        if normalized:
+            return normalized
+    return str(account or "").strip()
+
+
+def resolve_account_native_wxid(
+    account_dir: Path,
+    connection: Any | None = None,
+) -> str:
+    """Resolve the native WeChat username behind a possibly suffixed directory."""
+    if isinstance(connection, Mapping):
+        native_value = connection.get("native_wxid") or connection.get("nativeWxid")
+        db_storage_dir = connection.get("db_storage_dir") or connection.get(
+            "dbStorageDir"
+        )
+    else:
+        native_value = getattr(connection, "native_wxid", "")
+        db_storage_dir = getattr(connection, "db_storage_dir", None)
+
+    native_wxid = str(native_value or "").strip()
+    if native_wxid:
+        return native_wxid
+
+    account_path = Path(account_dir)
+    if db_storage_dir is None:
+        try:
+            from .media_helpers import _resolve_account_db_storage_dir
+
+            db_storage_dir = _resolve_account_db_storage_dir(account_path)
+        except Exception:
+            db_storage_dir = None
+    return _derive_native_wxid(account_path.name, db_storage_dir)
+
+
 __all__ = [
     "account_identity_candidates",
     "canonical_account_name",
     "is_internal_account_directory_name",
+    "normalize_native_account_name",
+    "resolve_account_native_wxid",
     "resolve_account_self_rowid",
     "resolve_account_self_username",
 ]

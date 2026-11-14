@@ -27,11 +27,15 @@ def test_comment_reply_names_and_incremental_fingerprint(tmp_path):
     snapshot = sns_export_service._load_sns_export_snapshot(account)[0]["posts"][0]
     assert timeline["timeline"][0]["comments"][1]["refNickname"] == "备注"
     assert snapshot["comments"][1]["refNickname"] == "备注"
+    # 评论者本人同样按备注优先，与回复对象口径一致，不出现备注/昵称混搭。
+    assert timeline["timeline"][0]["comments"][0]["nickname"] == "备注"
+    assert snapshot["comments"][0]["nickname"] == "备注"
     assert snapshot["comments"][2]["refNickname"] == "unknown"
     with sqlite3.connect(account / "contact.db") as conn:
         conn.execute("DELETE FROM contact")
     updated = sns_export_service._load_sns_export_snapshot(account)[0]["posts"][0]
     assert updated["comments"][1]["refNickname"] == "Alice"
+    assert updated["comments"][0]["nickname"] == "Alice"
     assert updated["_contentFingerprint"] != snapshot["_contentFingerprint"]
 
 
@@ -68,6 +72,28 @@ def test_xml_likes_reach_timeline_and_export_snapshot(tmp_path):
     updated = sns_export_service._load_sns_export_snapshot(account)
     assert updated[0]["posts"][0]["likes"] == ["新备注", "Bob"]
     assert updated[0]["posts"][0]["_contentFingerprint"] != old_fingerprint
+
+
+def test_comment_sticker_without_text_is_kept():
+    xml = (
+        "<SnsDataItem><TimelineObject><contentDesc>Post</contentDesc></TimelineObject>"
+        "<LocalExtraInfo><like_user_list>"
+        "<user_comment><username>alice</username><nickname>Alice</nickname><type>2</type>"
+        "<content></content>"
+        "<emojilist><emojiinfo><md5>abc123</md5><width>120</width><height>120</height>"
+        "<sns_emoji_data><url>http://x/e.png</url><thumb_url>http://x/t.png</thumb_url>"
+        "</sns_emoji_data></emojiinfo></emojilist>"
+        "</user_comment>"
+        "</like_user_list></LocalExtraInfo></SnsDataItem>"
+    )
+    parsed = sns._parse_timeline_xml(xml, "author")
+    comments = parsed["comments"]
+    assert len(comments) == 1
+    sticker = comments[0]["images"][0]
+    assert sticker["type"] == 1
+    assert sticker["md5"] == "abc123"
+    assert sticker["url"] == "http://x/e.png"
+    assert sticker["thumb"] == "http://x/t.png"
 
 
 @pytest.mark.parametrize("export_format", ["html", "json", "txt", "excel"])

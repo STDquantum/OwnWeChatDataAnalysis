@@ -7,7 +7,6 @@ import shutil
 import time
 import threading
 from datetime import datetime, timedelta
-from os import scandir
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote
@@ -17,6 +16,7 @@ from fastapi.responses import StreamingResponse
 from ..account_identity import (
     canonical_account_name,
     is_internal_account_directory_name,
+    resolve_account_native_wxid as _wcdb_resolve_account_native_wxid,
     resolve_account_self_rowid,
     resolve_account_self_username,
 )
@@ -50,7 +50,6 @@ from ..chat_helpers import (
     _list_decrypted_accounts,
     _make_search_tokens,
     _make_snippet,
-    _match_tokens,
     _load_contact_rows,
     _load_group_nickname_map_from_contact_db,
     _load_usernames_by_display_names,
@@ -58,7 +57,6 @@ from ..chat_helpers import (
     _build_group_sender_display_name_map,
     _normalize_session_preview_text,
     _extract_group_preview_sender_username,
-    _replace_preview_sender_prefix,
     _lookup_resource_md5,
     _normalize_xml_url,
     _parse_app_message,
@@ -114,7 +112,6 @@ from ..wcdb_realtime import (
     get_messages as _wcdb_get_messages,
     get_sessions as _wcdb_get_sessions,
     open_message_cursor as _wcdb_open_message_cursor,
-    resolve_account_native_wxid as _wcdb_resolve_account_native_wxid,
 )
 
 logger = get_logger(__name__)
@@ -4006,7 +4003,7 @@ def _postprocess_full_messages(
         sender_usernames=uniq_senders,
     )
 
-    enterprise_contacts = _load_enterprise_contact_info(contact_db_path, sender_usernames, rt_conn=rt_conn)
+    enterprise_contacts = _load_enterprise_contact_info(contact_db_path, sender_usernames)
     for m in merged:
         # If appmsg doesn't provide sourcedisplayname, try mapping sourceusername to display name.
         if (not str(m.get("from") or "").strip()) and str(m.get("fromUsername") or "").strip():
@@ -4952,7 +4949,7 @@ def list_chat_sessions(
             logger.warning("[sessions] failed to read enterprise group flags: %s", exc)
 
     contact_rows = _load_contact_rows(contact_db_path, usernames)
-    enterprise_contacts = _load_enterprise_contact_info(contact_db_path, usernames, rt_conn=rt_conn)
+    enterprise_contacts = _load_enterprise_contact_info(contact_db_path, usernames)
     local_avatar_usernames = _query_head_image_usernames(head_image_db_path, usernames)
     trace(
         "contacts:loaded",
@@ -7421,7 +7418,6 @@ def list_chat_messages(
 
     enterprise_contacts = _load_enterprise_contact_info(
         contact_db_path, sender_usernames_in_page,
-        rt_conn=rt_conn if source_norm == "realtime" else None,
     )
     for m in messages_window:
         # If appmsg doesn't provide sourcedisplayname, try mapping sourceusername to display name.

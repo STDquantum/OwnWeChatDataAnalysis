@@ -27,7 +27,6 @@ from .account_identity import resolve_account_self_username
 from .logging_config import get_logger
 from .media_helpers import _detect_image_media_type, _read_and_maybe_decrypt_media, _resolve_account_wxid_dir
 from .export_integrity import export_css
-from .native_core_telemetry import record_product_event
 from .xlsx_export import build_xlsx_workbook
 
 # Reuse wxemoji mapping and static asset copying from chat export.
@@ -1173,8 +1172,10 @@ def _load_sns_export_snapshot(
 
     parsed_rows = [(row, _parse_timeline_xml(str(row["content"] or ""), str(row["user_name"] or "").strip())) for row in rows]
     like_usernames = [name for _, parsed in parsed_rows for name in parsed.get("likes") or []]
-    comment_usernames = [str(c.get("refUsername") or c.get("refUserName") or "").strip()
-                         for _, parsed in parsed_rows for c in parsed.get("comments") or [] if isinstance(c, dict)]
+    comment_usernames = [str(u).strip()
+                         for _, parsed in parsed_rows
+                         for c in parsed.get("comments") or [] if isinstance(c, dict)
+                         for u in (c.get("refUsername") or c.get("refUserName") or "", c.get("username") or "")]
     try:
         like_contacts = _load_sns_like_contacts(like_usernames + comment_usernames, contact_db_path)
     except sqlite3.Error:
@@ -1711,11 +1712,8 @@ class SnsExportManager:
 
     def _run_job_safe(self, job: ExportJob, account_dir: Path) -> None:
         tmp_zip: Optional[Path] = None
-        outcome: str | None = None
         try:
             tmp_zip = self._run_job(job, account_dir)
-            if job.status == "done":
-                outcome = "export_completed"
         except _JobCancelled:
             logger.info("sns export cancelled: %s", job.export_id)
             with self._lock:
@@ -1733,16 +1731,12 @@ class SnsExportManager:
                 job.status = "error"
                 job.error = str(e)
                 job.finished_at = time.time()
-            outcome = "export_failed"
             if tmp_zip is not None:
                 try:
                     tmp_zip.unlink(missing_ok=True)
                 except Exception:
                     pass
             self.commit_staged_files(job.export_id)
-        finally:
-            if outcome is not None:
-                record_product_event(outcome)
 
     def _run_job(self, job: ExportJob, account_dir: Path) -> Path:
         with self._lock:

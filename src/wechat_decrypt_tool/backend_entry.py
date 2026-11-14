@@ -8,7 +8,6 @@ import json
 import base64
 import hashlib
 import multiprocessing
-import os
 import sys
 from pathlib import Path
 
@@ -98,10 +97,6 @@ def main() -> None:
         return
 
     start_desktop_parent_watchdog_from_env()
-    if os.environ.get("WCE_FREE_BACKEND") != "1":
-        from wechat_decrypt_tool.native_core_client import configure_native_core_entrypoint
-
-        configure_native_core_entrypoint()
     from wechat_decrypt_tool.api import app
 
     host, _ = read_effective_backend_host(default=default_backend_host())

@@ -138,6 +138,11 @@ def _should_keep_session(username: str, include_official: bool) -> bool:
     if "service_" in username:
         return False
 
+    # 企业微信联系人（@openim）：个人年报/榜单口径（include_official=False）按非真人会话排除；
+    # 官方/联系人列表口径（include_official=True）仍保留。
+    if not include_official and username.endswith("@openim"):
+        return False
+
     if username in {
         "brandsessionholder",
         "brandservicesessionholder",

@@ -40,7 +40,6 @@ from .macos_db_key_capture import (
     _official_identity_matches,
     _launch_wechat,
     _run_as_administrator,
-    _validate_captured_passphrase,
     ensure_wechat_in_place_debuggable,
     inspect_wechat_signature,
     normalize_wechat_app_path,

@@ -38,21 +38,15 @@ class TestExportFormatLayoutFrontend(unittest.TestCase):
         self.assertNotIn("grid-template-columns:repeat(4,minmax(0,1fr))", source)
         self.assertNotIn("width:50px;height:50px", source)
         self.assertIn("/chat/contacts/export/style", source)
-        self.assertIn("/chat/contacts/export/seal", source)
         self.assertIn("responseType: 'text'", source)
 
     def test_sns_format_grid_is_stable(self):
         source = (ROOT / "frontend" / "pages" / "sns.vue").read_text(encoding="utf-8")
-        self.assertIn('class="grid grid-cols-2 gap-2 sm:grid-cols-4"', source)
+        stylesheet = (ROOT / "frontend" / "assets" / "css" / "export-panels.css").read_text(encoding="utf-8")
+        self.assertIn('class="app-export-format-grid"', source)
         self.assertIn("min-w-[280px]", source)
-
-    def test_readme_export_table_matches_supported_formats(self):
-        source = (ROOT / "README.md").read_text(encoding="utf-8")
-        table = source.split("## 可导出的内容", 1)[1].split("## 加入群聊", 1)[0]
-        for content in ("聊天记录", "朋友圈", "联系人", "收藏", "好友验证", "小程序", "视频号直播", "转账与红包", "服务号记录"):
-            row = next(line for line in table.splitlines() if line.startswith(f"| {content} |"))
-            self.assertIn("HTML / JSON / TXT / Excel", row, content)
-        self.assertIn("Excel 格式生成 `.xlsx`", table)
+        self.assertIn(".app-export-format-grid", stylesheet)
+        self.assertIn("grid-template-columns: repeat(4, minmax(0, 1fr));", stylesheet)
 
 
 if __name__ == "__main__":

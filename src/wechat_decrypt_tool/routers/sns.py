@@ -10,7 +10,6 @@ import re
 import httpx
 import html # 修复&amp;转义的问题！！！
 import sqlite3
-import subprocess
 import threading
 import time
 import uuid
@@ -37,7 +36,6 @@ from .. import sns_media as _sns_media
 from ..wcdb_realtime import (
     WCDBRealtimeError,
     WCDB_REALTIME,
-    decrypt_sns_image as _wcdb_decrypt_sns_image,
     exec_query as _wcdb_exec_query,
     get_display_names as _wcdb_get_display_names,
     get_sns_timeline as _wcdb_get_sns_timeline,
@@ -854,12 +852,20 @@ def _resolve_sns_like_names(names: list[str], contact_db_path: Path, nicknames: 
 
 
 def _resolve_sns_comment_names(comments: list[dict[str, Any]], contact_db_path: Path, contacts: Optional[dict[str, dict[str, Any]]] = None) -> list[dict[str, Any]]:
-    """Resolve reply targets from contacts or other comments on the same post."""
+    """Resolve commenter and reply-target display names from contacts or other comments.
+
+    Display-name policy matches the WeChat client: remark (备注) first, then nick name,
+    falling back to the nickname carried in the feed XML, then the raw username. Both the
+    commenter and the reply target use the same policy so the two never mix remark and
+    nickname on the same post.
+    """
     entries = [c for c in comments if isinstance(c, dict)]
-    names = [str(c.get("refUsername") or c.get("refUserName") or "").strip() for c in entries]
+    ref_names = [str(c.get("refUsername") or c.get("refUserName") or "").strip() for c in entries]
+    self_names = [str(c.get("username") or "").strip() for c in entries]
+    wanted = [name for name in dict.fromkeys(ref_names + self_names) if name]
     if contacts is None:
         try:
-            contacts = _load_sns_like_contacts([name for name in names if name], contact_db_path)
+            contacts = _load_sns_like_contacts(wanted, contact_db_path)
         except sqlite3.Error:
             logger.warning("[sns] unable to resolve comment contact names", exc_info=True)
             contacts = {}
@@ -871,10 +877,16 @@ def _resolve_sns_comment_names(comments: list[dict[str, Any]], contact_db_path: 
             resolved.append(comment)
             continue
         item = dict(comment)
-        username = str(item.get("refUsername") or item.get("refUserName") or "").strip()
-        if username:
-            fallback = str(item.get("refNickname") or participants.get(username) or username).strip()
-            item["refNickname"] = _pick_display_name(contacts.get(username), fallback)
+
+        self_user = str(item.get("username") or "").strip()
+        if self_user:
+            self_fallback = str(item.get("nickname") or participants.get(self_user) or self_user).strip()
+            item["nickname"] = _pick_display_name(contacts.get(self_user), self_fallback)
+
+        ref_user = str(item.get("refUsername") or item.get("refUserName") or "").strip()
+        if ref_user:
+            ref_fallback = str(item.get("refNickname") or participants.get(ref_user) or ref_user).strip()
+            item["refNickname"] = _pick_display_name(contacts.get(ref_user), ref_fallback)
         resolved.append(item)
     return resolved
 
@@ -1135,6 +1147,7 @@ def _parse_timeline_xml(xml_text: str, fallback_username: str) -> dict[str, Any]
                 or _direct_child_text(el, "content")
                 or _direct_child_text(el, "nickname", "nickName", "displayName")
                 or _has_descendant(el, "imageinfo")
+                or _has_descendant(el, "emojiinfo")
             ):
                 continue
             seen.add(id(el))
@@ -1209,6 +1222,55 @@ def _parse_timeline_xml(xml_text: str, fallback_username: str) -> dict[str, Any]
             )
         return images
 
+    def _parse_comment_emojis(comment_node: ET.Element) -> list[dict[str, Any]]:
+        """Parse sticker/emoji images carried in `<emojilist>/<emojiinfo>`.
+
+        A comment can be a pure sticker with no text content; these were previously
+        dropped because only imageinfo was inspected. Emojis reuse the same comment
+        attachment rendering as images, flagged with ``type=1``.
+        """
+        emojis: list[dict[str, Any]] = []
+        try:
+            emoji_nodes = [el for el in comment_node.iter() if _tag_lower(el) == "emojiinfo"]
+        except Exception:
+            emoji_nodes = []
+
+        for node in emoji_nodes:
+            data = node.find("sns_emoji_data")
+            url = _clean_url(_direct_child_text(data, "url") if data is not None else "")
+            thumb = _clean_url(
+                _direct_child_text(data, "thumb_url", "thumbUrl", "thumb_url_v")
+                if data is not None else ""
+            )
+            md5 = _direct_child_text(node, "md5", "md5sum")
+            width = _safe_int(_direct_child_text(node, "width", "w"))
+            height = _safe_int(_direct_child_text(node, "height", "h"))
+            file_size = _safe_int(_direct_child_text(node, "size", "filesize", "total_size"))
+            if not url and not thumb:
+                continue
+            emojis.append(
+                {
+                    "type": 1,
+                    "id": md5,
+                    "mediaId": md5,
+                    "url": url,
+                    "thumb": thumb or url,
+                    "thumbUrl": thumb or url,
+                    "md5": md5,
+                    "width": width,
+                    "height": height,
+                    "fileSize": file_size,
+                    "urlAttrs": {"md5": md5},
+                    "thumbAttrs": {"md5": md5},
+                    "size": {
+                        "width": width,
+                        "height": height,
+                        "totalSize": file_size,
+                    },
+                }
+            )
+        return emojis
+
     likes: list[str] = []
     try:
         for u in root.findall(".//likeList//like//username"):
@@ -1240,6 +1302,7 @@ def _parse_timeline_xml(xml_text: str, fallback_username: str) -> dict[str, Any]
         for c in _iter_comment_nodes():
             content = _direct_child_text(c, "content")
             images = _parse_comment_images(c)
+            images = images + _parse_comment_emojis(c)
             if not content and not images:
                 continue
             comments.append(
@@ -1633,8 +1696,6 @@ def _get_sns_covers(
     account_dir: Path,
     target_wxid: str,
     limit: int = 20,
-    *,
-    prefer_realtime: bool = True,
 ) -> list[dict[str, Any]]:
     """无论多古老，强行揪出用户的朋友圈封面历史 (type=7)。
 
@@ -1664,32 +1725,18 @@ def _get_sns_covers(
 
     rows: list[dict[str, Any]] = []
 
-    # 1) Prefer real-time WCDB if available (reads db_storage/sns/sns.db).
-    try:
-        if prefer_realtime and WCDB_REALTIME.is_connected(account_dir.name):
-            conn = WCDB_REALTIME.ensure_connected(account_dir)
-            with conn.lock:
-                sns_db_path = conn.db_storage_dir / "sns" / "sns.db"
-                if not sns_db_path.exists():
-                    sns_db_path = conn.db_storage_dir / "sns.db"
-                # 利用 exec_query 强行查
-                rows = _wcdb_exec_query(conn.handle, kind="media", path=str(sns_db_path), sql=cover_sql) or []
-    except Exception as e:
-        logger.warning("[sns] WCDB cover fetch failed: %s", e)
-
-    # 2) Fallback to local decrypted snapshot sns.db.
-    if not rows:
-        sns_db_path = account_dir / "sns.db"
-        if sns_db_path.exists():
-            try:
-                # 只读模式防止锁死
-                conn_sq = sqlite3.connect(f"file:{sns_db_path}?mode=ro", uri=True)
-                conn_sq.row_factory = sqlite3.Row
-                rows_sq = conn_sq.execute(cover_sql).fetchall()
-                conn_sq.close()
-                rows = [{"tid": r["tid"], "content": r["content"]} for r in (rows_sq or [])]
-            except Exception as e:
-                logger.warning("[sns] SQLite cover fetch failed: %s", e)
+    # 本地解密快照 sns.db。
+    sns_db_path = account_dir / "sns.db"
+    if sns_db_path.exists():
+        try:
+            # 只读模式防止锁死
+            conn_sq = sqlite3.connect(f"file:{sns_db_path}?mode=ro", uri=True)
+            conn_sq.row_factory = sqlite3.Row
+            rows_sq = conn_sq.execute(cover_sql).fetchall()
+            conn_sq.close()
+            rows = [{"tid": r["tid"], "content": r["content"]} for r in (rows_sq or [])]
+        except Exception as e:
+            logger.warning("[sns] SQLite cover fetch failed: %s", e)
 
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -1741,31 +1788,14 @@ def api_sns_self_info(account: Optional[str] = None, source: str = "auto"):
 
     account_dir = _resolve_account_dir(account)
     wxid = resolve_account_self_username(account_dir)
-    requested_source = normalize_data_source(source, "auto")
-    if requested_source not in {"auto", "realtime", "decrypted"}:
+    source_norm = normalize_data_source(source, "auto")
+    if source_norm not in {"auto", "realtime", "decrypted"}:
         raise HTTPException(status_code=400, detail="Invalid source. Use auto, realtime, or decrypted.")
-    if requested_source == "auto" and account_prefers_decrypted_snapshot(account_dir):
-        requested_source = "decrypted"
 
     logger.info(f"[self_info] 开始获取账号信息, 预设 wxid: {wxid}")
 
     nickname = wxid
     result_source = "wxid_dir"
-
-    if requested_source != "decrypted":
-        try:
-            status = WCDB_REALTIME.get_status(account_dir)
-            if status.get("dll_present") and status.get("key_present"):
-                rt_conn = WCDB_REALTIME.ensure_connected(account_dir)
-                with rt_conn.lock:
-                    names_map = _wcdb_get_display_names(rt_conn.handle, [wxid])
-                    if names_map and names_map.get(wxid):
-                        nickname = names_map[wxid]
-                        result_source = "wcdb_realtime"
-                        logger.info(f"[self_info] 从 WCDB 实时连接获取成功: {nickname}")
-                        return {"wxid": wxid, "nickname": nickname, "source": result_source}
-        except Exception as e:
-            logger.debug(f"[self_info] WCDB 路径跳过或失败: {e}")
 
     contact_db_path = account_dir / "contact.db"
     if contact_db_path.exists():
@@ -2450,7 +2480,6 @@ def list_sns_timeline(
             account_dir,
             target_wxid,
             limit=20,
-            prefer_realtime=requested_source != "decrypted",
         )
         cover_data = covers_data[0] if covers_data else None
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -10,11 +11,13 @@ from xml.etree import ElementTree as ET
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 
+from ..account_identity import (
+    account_identity_candidates,
+    resolve_account_native_wxid,
+    resolve_account_self_rowid,
+)
 from ..chat_accounts import resolve_chat_account_context
-from ..chat_helpers import _resolve_msg_table_name_by_map
-from ..chat_realtime_reader import _account_username_candidates, _sql_literal
-from ..wcdb_realtime import WCDB_REALTIME, resolve_account_native_wxid
-from ..wcdb_realtime import exec_query as _wcdb_exec_query
+from ..chat_helpers import _iter_message_db_paths, _resolve_msg_table_name_by_map
 from .chat import _append_full_messages_from_rows, _postprocess_full_messages
 from .chat_media import _convert_silk_to_browser_audio
 from .general import _coerce_blob_bytes, _open_db_source, _resolve_general_contacts, _source_meta
@@ -424,10 +427,6 @@ def _top_level_display_items(
     return data_items
 
 
-def _quote_identifier(value: str) -> str:
-    return '"' + str(value or "").replace('"', '""') + '"'
-
-
 def _attach_original_messages(
     *,
     ctx: Any,
@@ -443,133 +442,122 @@ def _attach_original_messages(
     if not targets_by_conversation:
         return
 
-    try:
-        realtime = WCDB_REALTIME.ensure_connected(ctx.account_dir)
-    except Exception:
-        return
-
-    candidates = _account_username_candidates(realtime, ctx.account_dir)
-    my_rowid_select = "NULL AS __my_rowid"
-    if candidates:
-        values = ", ".join(_sql_literal(value) for value in candidates)
-        order = " ".join(
-            f"WHEN user_name = {_sql_literal(value)} THEN {index}" for index, value in enumerate(candidates)
-        )
-        my_rowid_select = (
-            "(SELECT rowid FROM Name2Id "
-            f"WHERE user_name IN ({values}) "
-            f"ORDER BY CASE {order} ELSE {len(candidates)} END LIMIT 1) AS __my_rowid"
-        )
+    candidates = account_identity_candidates(ctx.account_dir)
+    self_username = resolve_account_native_wxid(ctx.account_dir)
 
     pending = {
         (conversation, server_id)
         for conversation, rows in targets_by_conversation.items()
         for server_id in rows
     }
-    message_dir = Path(realtime.db_storage_dir) / "message"
-    db_paths = sorted(path for path in message_dir.glob("message_*.db") if path.is_file())
-    parsed_by_conversation: dict[str, list[dict[str, Any]]] = {}
+    db_paths = _iter_message_db_paths(ctx.account_dir)
 
     for db_path in db_paths:
         if not pending:
             break
+        conn: Optional[sqlite3.Connection] = None
         try:
-            with realtime.lock:
-                table_rows = _wcdb_exec_query(
-                    realtime.handle,
-                    kind="message",
-                    path=str(db_path),
-                    sql="SELECT name FROM sqlite_master WHERE type='table'",
+            conn = sqlite3.connect(str(db_path))
+            conn.row_factory = sqlite3.Row
+            table_rows = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+            table_map = {
+                str(row[0]).lower(): str(row[0])
+                for row in table_rows
+                if row[0]
+            }
+            my_rowid, _ = resolve_account_self_rowid(
+                conn, ctx.account_dir, candidates=candidates
+            )
+
+            for conversation, server_map in targets_by_conversation.items():
+                wanted = sorted(
+                    server_id
+                    for server_id in server_map
+                    if (conversation, server_id) in pending
                 )
+                if not wanted:
+                    continue
+                table_name = _resolve_msg_table_name_by_map(table_map, conversation)
+                if not table_name:
+                    continue
+                placeholders = ",".join("?" for _ in wanted)
+                table_sql = '"' + table_name.replace('"', '""') + '"'
+                # Resolve the sender via Name2Id and carry __my_rowid so the shared
+                # converter can tell sent from received.
+                joined_sql = (
+                    f"SELECT m.*, n.user_name AS sender_username, ? AS __my_rowid "
+                    f"FROM {table_sql} m LEFT JOIN Name2Id n ON m.real_sender_id = n.rowid "
+                    f"WHERE m.server_id IN ({placeholders})"
+                )
+                plain_sql = (
+                    f"SELECT * FROM {table_sql} WHERE server_id IN ({placeholders})"
+                )
+                rows = None
+                for candidate_sql, params in (
+                    (joined_sql, [my_rowid, *wanted]),
+                    (plain_sql, list(wanted)),
+                ):
+                    try:
+                        rows = conn.execute(candidate_sql, params).fetchall()
+                        break
+                    except Exception:
+                        rows = None
+                if not rows:
+                    continue
+                normalized_rows = [dict(row) for row in rows]
+                for normalized in normalized_rows:
+                    normalized.setdefault("sender_username", "")
+
+                merged: list[dict[str, Any]] = []
+                sender_usernames: list[str] = []
+                quote_usernames: list[str] = []
+                pat_usernames: set[str] = set()
+                try:
+                    _append_full_messages_from_rows(
+                        merged=merged,
+                        sender_usernames=sender_usernames,
+                        quote_usernames=quote_usernames,
+                        pat_usernames=pat_usernames,
+                        rows=normalized_rows,
+                        db_path=db_path,
+                        table_name=table_name,
+                        username=conversation,
+                        account_dir=ctx.account_dir,
+                        is_group=conversation.endswith("@chatroom"),
+                        my_rowid=my_rowid,
+                        resource_conn=None,
+                        resource_chat_id=None,
+                        self_username=self_username,
+                    )
+                    _postprocess_full_messages(
+                        merged=merged,
+                        sender_usernames=sender_usernames,
+                        quote_usernames=quote_usernames,
+                        pat_usernames=pat_usernames,
+                        account_dir=ctx.account_dir,
+                        username=conversation,
+                        base_url=base_url,
+                        contact_db_path=ctx.account_dir / "contact.db",
+                        head_image_db_path=ctx.account_dir / "head_image.db",
+                    )
+                except Exception:
+                    continue
+                for message in merged:
+                    server_id = _safe_int(message.get("serverId"), 0)
+                    target = server_map.get(server_id)
+                    if target is not None:
+                        target["originalMessage"] = message
+                        pending.discard((conversation, server_id))
         except Exception:
             continue
-        table_map = {
-            _text(row.get("name"), max_len=260).lower(): _text(row.get("name"), max_len=260)
-            for row in table_rows
-            if isinstance(row, dict) and _text(row.get("name"), max_len=260)
-        }
-
-        for conversation, server_map in targets_by_conversation.items():
-            wanted = sorted(server_id for server_id in server_map if (conversation, server_id) in pending)
-            if not wanted:
-                continue
-            table_name = _resolve_msg_table_name_by_map(table_map, conversation)
-            if not table_name:
-                continue
-            id_list = ",".join(str(server_id) for server_id in wanted)
-            table_sql = _quote_identifier(table_name)
-            # Same row shape as the realtime reader: resolve the sender via Name2Id
-            # and carry __my_rowid so the shared converter can tell sent from received.
-            joined_sql = (
-                f"SELECT m.*, n.user_name AS sender_username, {my_rowid_select} "
-                f"FROM {table_sql} m LEFT JOIN Name2Id n ON m.real_sender_id = n.rowid "
-                f"WHERE m.server_id IN ({id_list})"
-            )
-            plain_sql = f"SELECT * FROM {table_sql} WHERE server_id IN ({id_list})"
-            rows = None
-            for candidate_sql in (joined_sql, plain_sql):
+        finally:
+            if conn is not None:
                 try:
-                    with realtime.lock:
-                        rows = _wcdb_exec_query(
-                            realtime.handle,
-                            kind="message",
-                            path=str(db_path),
-                            sql=candidate_sql,
-                        )
-                    break
+                    conn.close()
                 except Exception:
-                    rows = None
-            if not rows:
-                continue
-            normalized_rows = []
-            for row in rows:
-                normalized = dict(row)
-                # Only backfill sender_username; injecting a computed_is_send default
-                # would be treated as an authoritative direction by the converter.
-                normalized.setdefault("sender_username", "")
-                normalized_rows.append(normalized)
-
-            merged: list[dict[str, Any]] = []
-            sender_usernames: list[str] = []
-            quote_usernames: list[str] = []
-            pat_usernames: set[str] = set()
-            try:
-                _append_full_messages_from_rows(
-                    merged=merged,
-                    sender_usernames=sender_usernames,
-                    quote_usernames=quote_usernames,
-                    pat_usernames=pat_usernames,
-                    rows=normalized_rows,
-                    db_path=db_path,
-                    table_name=table_name,
-                    username=conversation,
-                    account_dir=ctx.account_dir,
-                    is_group=conversation.endswith("@chatroom"),
-                    my_rowid=None,
-                    resource_conn=None,
-                    resource_chat_id=None,
-                    self_username=resolve_account_native_wxid(ctx.account_dir, realtime),
-                )
-                _postprocess_full_messages(
-                    merged=merged,
-                    sender_usernames=sender_usernames,
-                    quote_usernames=quote_usernames,
-                    pat_usernames=pat_usernames,
-                    account_dir=ctx.account_dir,
-                    username=conversation,
-                    base_url=base_url,
-                    contact_db_path=ctx.account_dir / "contact.db",
-                    head_image_db_path=ctx.account_dir / "head_image.db",
-                )
-            except Exception:
-                continue
-            parsed_by_conversation.setdefault(conversation, []).extend(merged)
-            for message in merged:
-                server_id = _safe_int(message.get("serverId"), 0)
-                target = server_map.get(server_id)
-                if target is not None:
-                    target["originalMessage"] = message
-                    pending.discard((conversation, server_id))
+                    pass
 
 
 def _favorite_text_parts(root: ET.Element | None, data_items: list[dict[str, Any]]) -> list[str]:
@@ -688,28 +676,10 @@ def _optional_rows(conn: Any, sql: str) -> list[dict[str, Any]]:
 @router.get("/api/favorites/media/voice", summary="读取收藏语音")
 def get_favorite_voice(server_id: int = Query(..., gt=0), account: Optional[str] = None):
     ctx = resolve_chat_account_context(account)
-    local_db_names = sorted(path.name for path in ctx.account_dir.glob("media_*.db") if path.is_file())
-    source_active = "realtime"
-    realtime_error = ""
-    try:
-        realtime = WCDB_REALTIME.ensure_connected(ctx.account_dir)
-    except Exception as exc:
-        realtime = None
-        realtime_error = str(exc)
-
-    if realtime is not None:
-        media_dir = Path(realtime.db_storage_dir) / "message"
-        db_names = sorted(path.name for path in media_dir.glob("media_*.db") if path.is_file())
-    else:
-        db_names = []
-
-    if not db_names and local_db_names:
-        source_active = "decrypted"
-        db_names = local_db_names
+    db_names = sorted(path.name for path in ctx.account_dir.glob("media_*.db") if path.is_file())
+    source_active = "decrypted"
     if not db_names:
-        if realtime_error:
-            raise HTTPException(status_code=503, detail=f"实时语音库不可用：{realtime_error}")
-        raise HTTPException(status_code=404, detail="实时 media 数据库不存在。")
+        raise HTTPException(status_code=404, detail="media 数据库不存在。")
 
     voice_data = b""
     for db_name in db_names:

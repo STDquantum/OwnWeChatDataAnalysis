@@ -372,7 +372,7 @@ def _archive_manifest_hashes(archive: zipfile.ZipFile, files: dict[str, zipfile.
         manifest = json.loads(archive.read(item).decode("utf-8"))
     except Exception as exc:
         raise RuntimeError(f"归档完整性清单无法解析: {exc}") from exc
-    entries = manifest.get("f") if isinstance(manifest, dict) else None
+    entries = manifest.get("entries") or manifest.get("f") if isinstance(manifest, dict) else None
     if not isinstance(entries, list):
         raise RuntimeError("归档完整性清单缺少文件列表")
     result: dict[str, str] = {}
@@ -819,15 +819,6 @@ async def import_decrypted_directory(
             else:
                 yield _sse({"type": "progress", "percent": 96, "message": "正在启用导入的账号数据..."})
 
-            # A cached native handle is keyed by account name and may still be
-            # connected to this computer's live WeChat directory. Invalidate it
-            # before replacing the account snapshot.
-            try:
-                from ..wcdb_realtime import WCDB_REALTIME
-
-                await asyncio.to_thread(WCDB_REALTIME.disconnect, account_name)
-            except Exception:
-                logger.exception("导入前断开实时数据库失败: account=%s", account_name)
             backup_dir = await asyncio.to_thread(_install_staged_account, staging_output_dir, account_output_dir)
             staging_output_dir = None
 

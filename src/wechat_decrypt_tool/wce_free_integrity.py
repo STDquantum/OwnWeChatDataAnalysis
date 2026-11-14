@@ -15,12 +15,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 SEAL_FORMAT = "WES2-CLEANROOM"
 _ENVELOPE_TAG = b"WES2-CLEANROOM"
 _CONST = b"wce-free-integrity-v1"
+
+
+@dataclass(frozen=True)
+class NativeSealedExportResult:
+    export_id: str
+    manifest_size: int
+    manifest_sha256: str
+    seal_format: str
+    envelope: bytes = field(repr=False)
 
 
 def _entry(arcname: str, raw: bytes) -> dict[str, Any]:
@@ -68,8 +78,6 @@ def seal_export(export_id: str, entries_json: str, html_json: str) -> str:
 
 
 def clean_seal_export_manifest(export_id: str, manifest: bytes | bytearray | memoryview) -> Any:
-    from .native_core_export import NativeSealedExportResult
-
     payload = bytes(manifest)
     if not payload:
         raise ValueError("export manifest must not be empty")
@@ -85,7 +93,7 @@ def clean_seal_export_manifest(export_id: str, manifest: bytes | bytearray | mem
     )
 
 
-__all__ = ["SEAL_FORMAT", "clean_seal_export_manifest", "record_bytes", "record_file", "seal_export",
+__all__ = ["SEAL_FORMAT", "NativeSealedExportResult", "clean_seal_export_manifest", "record_bytes", "record_file", "seal_export",
            "asset_paths", "integrity_sidecar_paths", "integrity_script_tag", "attribution_html",
            "gate_style", "page_fragment_js"]
 
@@ -149,6 +157,7 @@ def export_css(kind: str = "") -> str:
 
 __all__ = [
     "SEAL_FORMAT",
+    "NativeSealedExportResult",
     "clean_seal_export_manifest",
     "record_bytes",
     "record_file",

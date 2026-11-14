@@ -103,6 +103,18 @@ test('朋友圈导出按钮在客户端挂载后再解除禁用，避免水合�
 })
 
 
+test('朋友圈导出默认增量文件夹并记忆上次选择的目录', async () => {
+  const source = await readFile(new URL('../pages/sns.vue', import.meta.url), 'utf8')
+
+  assert.match(source, /const SNS_EXPORT_FOLDER_KEY = 'wechat-sns-export-folder'/)
+  assert.match(source, /const folderExportSupported = \(\) =>/)
+  assert.match(source, /const exportOutputMode = ref\(folderExportSupported\(\) \? 'folder' : 'zip'\)/)
+  assert.match(source, /const exportFolder = ref\(readSavedExportFolder\(\)\)/)
+  assert.match(source, /persistExportFolder\(exportFolder\.value\)/)
+  assert.match(source, /persistExportFolder\(''\)/)
+})
+
+
 test('朋友圈文件夹增量导出会批量核对并补回缺失媒体', async () => {
   const source = await readFile(new URL('../pages/sns.vue', import.meta.url), 'utf8')
   const apiSource = await readFile(new URL('../composables/useApi.js', import.meta.url), 'utf8')

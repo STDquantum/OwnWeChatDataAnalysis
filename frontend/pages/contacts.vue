@@ -826,61 +826,14 @@ const buildExportContactsPayload = async () => {
   }
 }
 
-const exportContentBase64 = async (content) => {
-  const bytes = typeof content === 'string'
-    ? new TextEncoder().encode(content)
-    : new Uint8Array(await content.arrayBuffer())
-  const chunks = []
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 0x8000)))
-  }
-  return btoa(chunks.join(''))
-}
-
-const exportContentFromBase64 = (value) => {
-  const binary = atob(String(value || ''))
-  const bytes = new Uint8Array(binary.length)
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
-  return bytes
-}
-
-const writeWebExportFile = async ({ fileName, content, seal = true }) => {
+const writeWebExportFile = async ({ fileName, content }) => {
   if (!exportFolderHandle.value || typeof exportFolderHandle.value.getFileHandle !== 'function') {
     throw new Error('未选择浏览器导出目录')
   }
-  const sealed = seal
-    ? await $fetch('/chat/contacts/export/seal', {
-        baseURL: apiBase,
-        method: 'POST',
-        body: {
-          file_name: fileName,
-          content_base64: await exportContentBase64(content),
-        },
-      })
-    : null
   const fileHandle = await exportFolderHandle.value.getFileHandle(fileName, { create: true })
   const writable = await fileHandle.createWritable()
-  await writable.write(sealed?.protectedContentBase64 ? exportContentFromBase64(sealed.protectedContentBase64) : content)
+  await writable.write(content)
   await writable.close()
-  if (sealed) {
-    if (sealed.integrityFileName) {
-      await writeWebExportFile({ fileName: sealed.integrityFileName, content: sealed.integrity, seal: false })
-    }
-    await writeWebExportFile({ fileName: sealed.manifestFileName, content: sealed.manifest, seal: false })
-    await writeWebExportFile({ fileName: sealed.signatureFileName, content: sealed.signature, seal: false })
-    if (sealed.nativeManifestFileName && sealed.nativeSignatureFileName && sealed.nativeSignatureBase64) {
-      await writeWebExportFile({
-        fileName: sealed.nativeManifestFileName,
-        content: sealed.nativeManifest,
-        seal: false,
-      })
-      await writeWebExportFile({
-        fileName: sealed.nativeSignatureFileName,
-        content: exportContentFromBase64(sealed.nativeSignatureBase64),
-        seal: false,
-      })
-    }
-  }
 }
 
 const exportContactsInWeb = async () => {

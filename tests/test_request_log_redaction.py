@@ -1,4 +1,3 @@
-import base64
 import logging
 import sys
 import unittest
@@ -13,30 +12,6 @@ if str(SRC) not in sys.path:
 
 
 class TestRequestLogRedaction(unittest.TestCase):
-    def test_contacts_export_seal_request_logs_only_redacted_metadata(self):
-        from fastapi import FastAPI
-        from fastapi.testclient import TestClient
-        from wechat_decrypt_tool.routers import chat_contacts
-
-        raw_content = b'CONTACT_EXPORT_PRIVATE_DATA' * 100
-        encoded_content = base64.b64encode(raw_content).decode('ascii')
-        app = FastAPI()
-        app.include_router(chat_contacts.router)
-
-        with self.assertLogs('wechat_decrypt_tool.path_fix', level='INFO') as captured:
-            response = TestClient(app).post(
-                '/api/chat/contacts/export/seal',
-                json={'file_name': 'contacts.json', 'content_base64': encoded_content},
-            )
-
-        self.assertEqual(response.status_code, 200)
-        rendered = '\n'.join(captured.output)
-        self.assertIn('contacts.json', rendered)
-        self.assertIn(str(len(encoded_content)), rendered)
-        self.assertNotIn(encoded_content, rendered)
-        self.assertNotIn('CONTACT_EXPORT_PRIVATE_DATA', rendered)
-        self.assertLess(max(map(len, captured.output)), 1000)
-
     def test_sensitive_fields_are_redacted_recursively(self):
         from wechat_decrypt_tool.request_logging import redact_sensitive_log_data
 

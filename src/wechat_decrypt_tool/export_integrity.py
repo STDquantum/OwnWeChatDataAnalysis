@@ -14,10 +14,7 @@ import platform
 from pathlib import Path
 from typing import Any, Iterable
 
-if os.environ.get("WCE_FREE_BACKEND") == "1":  # clean-room：封条改走自写实现，不加载 pyd/broker
-    from .wce_free_integrity import clean_seal_export_manifest as seal_export_manifest  # noqa: F401
-else:
-    from .native_core_export import seal_export_manifest  # noqa: F401
+from .wce_free_integrity import clean_seal_export_manifest as seal_export_manifest  # noqa: F401
 
 
 _NATIVE_ERROR = "导出完整性组件初始化失败。"
@@ -507,67 +504,3 @@ def write_protected_html_file(path: Path, document: str, export_id: str) -> tupl
                 pass
         raise
     return manifest_path, signature_path
-
-
-def seal_protected_html_bytes(file_name: str, data: bytes, export_id: str) -> dict[str, str]:
-    safe_name = Path(str(file_name or "export.html")).name or "export.html"
-    try:
-        document = bytes(data or b"").decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise RuntimeError("HTML 导出内容不是有效 UTF-8。") from exc
-    protected, assets = _prepare_inline_protected_html(safe_name, document, export_id)
-    protected_bytes = protected.encode("utf-8")
-    sealed = seal_entries(export_id, [_native_entry_bytes(safe_name, protected_bytes)], html_assets=assets)
-    response = {
-        "protectedContentBase64": base64.b64encode(protected_bytes).decode("ascii"),
-        "integrityFileName": assets["integrityPath"],
-        "integrity": str(sealed.get("bundle") or ""),
-        "manifestFileName": assets["manifestPath"],
-        "signatureFileName": assets["signaturePath"],
-        "manifest": str(sealed.get("manifestJson") or sealed.get("manifestCanonical") or ""),
-        "signature": str(sealed.get("signature") or "") + "\n",
-        "authoritativeSealFormat": str(sealed.get("authoritativeSealFormat") or "legacy"),
-    }
-    envelope = sealed.get("nativeEnvelope")
-    if isinstance(envelope, (bytes, bytearray, memoryview)):
-        response.update(
-            {
-                "nativeManifestFileName": safe_name + ".manifest.json",
-                "nativeManifest": str(sealed.get("nativeManifestCanonical") or ""),
-                "nativeSignatureFileName": safe_name + ".signature.wes",
-                "nativeSignatureBase64": base64.b64encode(bytes(envelope)).decode("ascii"),
-            }
-        )
-    return response
-
-
-def seal_bytes_artifact(file_name: str, data: bytes, export_id: str) -> dict[str, str]:
-    safe_name = Path(str(file_name or "export.bin")).name or "export.bin"
-    manifest_name = safe_name + ".wce"
-    signature_name = safe_name + ".wce.sig"
-    sealed = seal_entries(
-        export_id,
-        [_native_entry_bytes(safe_name, data)],
-        html_assets={
-            "manifestPath": manifest_name,
-            "signaturePath": signature_name,
-        },
-    )
-    response = {
-        "manifestFileName": manifest_name,
-        "signatureFileName": signature_name,
-        "manifest": str(sealed.get("manifestJson") or sealed.get("manifestCanonical") or ""),
-        "signature": str(sealed.get("signature") or "") + "\n",
-        "authoritativeSealFormat": str(sealed.get("authoritativeSealFormat") or "legacy"),
-    }
-    envelope = sealed.get("nativeEnvelope")
-    if isinstance(envelope, (bytes, bytearray, memoryview)):
-        response.update(
-            {
-                "nativeManifestFileName": safe_name + ".manifest.json",
-                "nativeManifest": str(sealed.get("nativeManifestCanonical") or ""),
-                "nativeSignatureFileName": safe_name + ".signature.wes",
-                "nativeSignatureBase64": base64.b64encode(bytes(envelope)).decode("ascii"),
-            }
-        )
-    return response

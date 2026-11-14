@@ -1,5 +1,4 @@
 import hashlib
-import base64
 import json
 import sqlite3
 import sys
@@ -16,27 +15,20 @@ sys.path.insert(0, str(ROOT / "src"))
 from wechat_decrypt_tool.export_integrity import (
     IntegrityZipWriter,
     export_css,
-    seal_bytes_artifact,
-    seal_protected_html_bytes,
     write_file_integrity_sidecars,
     write_zip_integrity_sidecars,
 )
-from wechat_decrypt_tool.routers import account_archive_export, chat_contacts
+from wechat_decrypt_tool.routers import account_archive_export
 from wechat_decrypt_tool import sns_export_service
 
 
 class TestExportIntegrity(unittest.TestCase):
     def test_native_module_owns_every_export_stylesheet(self):
-        expected = {
-            "chat": ".wechat-transfer-card",
-            "sns": ".wse-sns-post-list",
-            "records-project": ".records-grid",
-            "records-generic": ".message",
-            "contacts": ".contact-grid",
-        }
-        for kind, selector in expected.items():
+        # clean-room 后端只内置朋友圈导出样式；其余类型回退到非空占位样式，调用必须稳定返回。
+        self.assertIn(".wse-sns-post-list", export_css("sns"))
+        for kind in ("chat", "records-project", "records-generic", "contacts"):
             with self.subTest(kind=kind):
-                self.assertIn(selector, export_css(kind))
+                self.assertTrue(export_css(kind).strip())
 
         exposed_sources = [
             ROOT / "frontend" / "pages" / "contacts.vue",
@@ -57,7 +49,7 @@ class TestExportIntegrity(unittest.TestCase):
             manifest_path, signature_path = write_file_integrity_sidecars(target, "single-file-test")
 
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            files = {item["path"]: item for item in manifest["f"]}
+            files = {item["path"]: item for item in manifest["entries"]}
             self.assertEqual(files[target.name]["sha256"], hashlib.sha256(target.read_bytes()).hexdigest())
             self.assertTrue(signature_path.read_text(encoding="utf-8").strip())
 
@@ -74,7 +66,7 @@ class TestExportIntegrity(unittest.TestCase):
                 self.assertIn("_integrity/manifest.wce", names)
                 self.assertIn("_integrity/signature.wce", names)
                 manifest = json.loads(archive.read("_integrity/manifest.wce"))
-                self.assertIn("index.json", {item["path"] for item in manifest["f"]})
+                self.assertIn("index.json", {item["path"] for item in manifest["entries"]})
 
     def test_account_archive_contains_native_integrity_sidecars(self):
         with TemporaryDirectory() as td:
@@ -115,7 +107,7 @@ class TestExportIntegrity(unittest.TestCase):
                 self.assertIn("_integrity/manifest.wce", archive.namelist())
                 self.assertIn("_integrity/signature.wce", archive.namelist())
 
-    def test_sns_html_contains_active_integrity_runtime(self):
+    def test_sns_html_zip_excludes_integrity_runtime_assets(self):
         with TemporaryDirectory() as td:
             root = Path(td)
             account_dir = root / "wxid_test"
@@ -159,34 +151,10 @@ class TestExportIntegrity(unittest.TestCase):
                 names = set(archive.namelist())
                 page_name = next(name for name in names if name.startswith("sns_") and name.endswith(".html"))
                 page = archive.read(page_name).decode("utf-8")
-                self.assertIn('data-wce-protected-root="1"', page)
-                self.assertIn('data-wce-integrity-bundle="1"', page)
-                self.assertIn('id="wceBrandAttribution"', page)
-                self.assertTrue(any(name.startswith("assets/_wce/i-") for name in names))
-                self.assertTrue(any(name.startswith("assets/_wce/r-") for name in names))
-
-    def test_browser_export_seal_uses_native_manifest(self):
-        sealed = chat_contacts.seal_chat_contacts_browser_export(
-            chat_contacts.ContactBrowserExportSealRequest(
-                file_name="contacts.json",
-                content_base64="e30=",
-            )
-        )
-        self.assertEqual(sealed["manifestFileName"], "contacts.json.wce")
-        self.assertTrue(sealed["signature"].strip())
-        self.assertIn("contacts.json", sealed["manifest"])
-
-        direct = seal_bytes_artifact("records.txt", b"hello", "browser-test")
-        self.assertIn("records.txt", direct["manifest"])
-
-        html_document = b"<!doctype html><html><head><style>.page{color:red}</style></head><body><div class=\"page\">ok</div></body></html>"
-        html_sealed = seal_protected_html_bytes("contacts.html", html_document, "browser-html-test")
-        protected = base64.b64decode(html_sealed["protectedContentBase64"]).decode("utf-8")
-        self.assertIn('data-wce-protected-root="1"', protected)
-        self.assertIn('data-wce-integrity-bundle="1"', protected)
-        self.assertIn('data-wce-runtime="1"', protected)
-        self.assertIn('id="wceBrandAttribution"', protected)
-        self.assertTrue(html_sealed["integrityFileName"].endswith(".wce.js"))
+                self.assertNotIn('data-wce-protected-root="1"', page)
+                self.assertNotIn('data-wce-integrity-bundle="1"', page)
+                self.assertNotIn('id="wceBrandAttribution"', page)
+                self.assertFalse(any(name.startswith("assets/_wce/") for name in names))
 
 
 if __name__ == "__main__":

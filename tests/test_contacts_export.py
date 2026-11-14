@@ -61,16 +61,13 @@ class TestContactsExport(unittest.TestCase):
             self.assertNotIn("<table", document)
             self.assertIn("小明 &lt;好友&gt;", document)
             self.assertIn('data-wce-protected-root="1"', document)
-            self.assertIn('data-wce-integrity-bundle="1"', document)
             self.assertIn('data-wce-runtime="1"', document)
-            self.assertIn('id="wceBrandAttribution"', document)
+            self.assertIn('id="wceIntegrity"', document)
             for label in ("用户名", "显示名称", "备注", "昵称", "微信号", "地区", "来源"):
                 self.assertIn(f">{label}<", document)
                 self.assertEqual(document.count(f">{label}<"), 1, label)
             for label in ("头像", "类型", "公众号类型", "公众号类型码", "国家/地区码", "省份", "城市", "来源场景码"):
                 self.assertNotIn(f">{label}<", document)
-            self.assertIn("grid-template-columns:repeat(4,minmax(0,1fr))", document)
-            self.assertIn("width:50px;height:50px", document)
 
     @staticmethod
     def _encode_varint(value: int) -> bytes:

@@ -46,7 +46,6 @@
     },
     "files": [
       "src/**/*",
-      "!src/wcdb-sidecar.cjs",
       "package.json",
       {
         "from": "node_modules",
@@ -105,8 +104,6 @@
       "icon": "build/icon.ico",
       "forceCodeSigning": true,
       "signExts": [
-        "!wechatdb_broker.exe",
-        "!wechatdb_client.dll",
         "wce_integrity.pyd",
         "img_helper.dll"
       ],

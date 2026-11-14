@@ -357,12 +357,12 @@ class TestChatExportHtmlFormat(unittest.TestCase):
                     names = set(zf.namelist())
 
                     self.assertIn("index.html", names)
-                    css_asset = next((n for n in names if n.startswith("assets/_wce/c-") and n.endswith(".css")), "")
-                    js_asset = next((n for n in names if n.startswith("assets/_wce/r-") and n.endswith(".js")), "")
-                    integrity_asset = next((n for n in names if n.startswith("assets/_wce/i-") and n.endswith(".js")), "")
-                    self.assertTrue(css_asset)
-                    self.assertTrue(js_asset)
-                    self.assertTrue(integrity_asset)
+                    css_asset = "assets/_wce/chat.css"
+                    js_asset = "assets/_wce/chat.js"
+                    integrity_asset = "assets/_wce/integrity.json"
+                    self.assertIn(css_asset, names)
+                    self.assertIn(js_asset, names)
+                    self.assertIn(integrity_asset, names)
                     self.assertNotIn("assets/wechat-chat-export.css", names)
                     self.assertNotIn("assets/wechat-chat-export.js", names)
 
@@ -400,7 +400,7 @@ class TestChatExportHtmlFormat(unittest.TestCase):
                     self.assertNotIn('title="导出聊天记录"', html_text)
                     self.assertIn("搜索聊天记录", html_text)
                     self.assertIn('id="wceDateJumpInput"', html_text)
-                    self.assertIn('id="wceBrandAttribution"', html_text)
+                    self.assertNotIn('id="wceBrandAttribution"', html_text)
                     self.assertNotIn("校验</button>", html_text)
                     self.assertIn(f"../../{integrity_asset}", html_text)
                     self.assertIn("data-wce-sri=", html_text)
@@ -565,8 +565,8 @@ class TestChatExportHtmlFormat(unittest.TestCase):
                     transcript_start = html_text.index('class="wechat-voice-transcript', voice_bubble_start)
                     self.assertLess(voice_wrapper_start, voice_bubble_start)
                     self.assertLess(voice_bubble_start, transcript_start)
-                    css_path = next((n for n in names if n.startswith("assets/_wce/c-") and n.endswith(".css")), "")
-                    self.assertTrue(css_path)
+                    css_path = "assets/_wce/chat.css"
+                    self.assertIn(css_path, names)
                     css_text = zf.read(css_path).decode("utf-8")
                     self.assertIn(".wechat-voice-transcript", css_text)
                     self.assertIn(

@@ -1138,78 +1138,7 @@ def load_voice_data(account_dir: Path, server_id: int) -> bytes:
                 conn.close()
     if best_local[1]:
         return best_local[1]
-
-    from .account_source_policy import account_prefers_decrypted_snapshot
-
-    if account_prefers_decrypted_snapshot(account_path):
-        return b""
-
-    try:
-        from .wcdb_realtime import WCDB_REALTIME, exec_query as _wcdb_exec_query
-
-        realtime = WCDB_REALTIME.ensure_connected(account_path)
-        media_dir = Path(realtime.db_storage_dir) / "message"
-        sql = f"SELECT voice_data FROM VoiceInfo WHERE svr_id = {sid} ORDER BY create_time DESC LIMIT 1"
-        for realtime_db_path in sorted(media_dir.glob("media_*.db")):
-            if not realtime_db_path.is_file():
-                continue
-            try:
-                with realtime.lock:
-                    rows = _wcdb_exec_query(
-                        realtime.handle,
-                        kind="message",
-                        path=str(realtime_db_path),
-                        sql=sql,
-                    )
-            except Exception:
-                rows = []
-            if rows:
-                data = _coerce_blob(rows[0].get("voice_data"))
-                if data:
-                    return data
-    except Exception:
-        pass
     return b""
-
-
-def _list_realtime_voice_server_ids(
-    account_dir: Path,
-    *,
-    cancel_event: Optional[threading.Event] = None,
-    errors: Optional[list[str]] = None,
-) -> list[int]:
-    ids: set[int] = set()
-    try:
-        from .wcdb_realtime import WCDB_REALTIME, exec_query as _wcdb_exec_query
-
-        realtime = WCDB_REALTIME.ensure_connected(Path(account_dir))
-        media_dir = Path(realtime.db_storage_dir) / "message"
-        for realtime_db_path in _numbered_db_shards(media_dir, "media"):
-            if cancel_event is not None and cancel_event.is_set():
-                break
-            try:
-                with realtime.lock:
-                    rows = _wcdb_exec_query(
-                        realtime.handle,
-                        kind="message",
-                        path=str(realtime_db_path),
-                        sql="SELECT svr_id FROM VoiceInfo WHERE svr_id > 0",
-                    )
-            except Exception as exc:
-                rows = []
-                if errors is not None:
-                    errors.append(f"{realtime_db_path.name}: {type(exc).__name__}")
-            for row in rows or []:
-                try:
-                    sid = int(row.get("svr_id") or 0)
-                except Exception:
-                    continue
-                if sid > 0:
-                    ids.add(sid)
-    except Exception as exc:
-        if errors is not None:
-            errors.append(f"realtime media: {type(exc).__name__}")
-    return sorted(ids)
 
 
 def list_voice_server_ids(
@@ -1218,7 +1147,7 @@ def list_voice_server_ids(
     cancel_event: Optional[threading.Event] = None,
     errors: Optional[list[str]] = None,
 ) -> list[int]:
-    """List unique voice message IDs from every local and realtime media shard."""
+    """List unique voice message IDs from every local media shard."""
 
     account_path = Path(account_dir)
     ids: set[int] = set()
@@ -1241,21 +1170,8 @@ def list_voice_server_ids(
         finally:
             if conn is not None:
                 conn.close()
-    realtime_errors: list[str] = []
-    from .account_source_policy import account_prefers_decrypted_snapshot
-
-    if not account_prefers_decrypted_snapshot(account_path):
-        ids.update(
-            _list_realtime_voice_server_ids(
-                account_path,
-                cancel_event=cancel_event,
-                errors=realtime_errors,
-            )
-        )
     if errors is not None:
         errors.extend(local_errors)
-        if local_successes == 0:
-            errors.extend(realtime_errors)
     return sorted(ids)
 
 

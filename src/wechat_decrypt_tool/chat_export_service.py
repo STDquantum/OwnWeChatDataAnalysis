@@ -26,7 +26,7 @@ from urllib.parse import urlencode, urljoin, urlparse
 
 import requests
 
-from .account_identity import resolve_account_self_rowid, resolve_account_self_username
+from .account_identity import resolve_account_self_rowid, resolve_account_self_username, resolve_account_native_wxid as _wcdb_resolve_account_native_wxid
 from .account_source_policy import account_prefers_decrypted_snapshot
 from .chat_helpers import (
     _decode_message_content,
@@ -93,7 +93,6 @@ from .export_integrity import export_css as _native_export_css
 from .export_integrity import load_wce_integrity_native
 from .export_integrity import write_active_html_zip_integrity
 from .export_integrity import write_zip_integrity_sidecars
-from .native_core_telemetry import record_product_event
 from .xlsx_export import build_xlsx_workbook
 from .wcdb_realtime import (
     WCDB_REALTIME,
@@ -101,13 +100,11 @@ from .wcdb_realtime import (
     close_message_cursor as _wcdb_close_message_cursor,
     exec_query as _wcdb_exec_query,
     fetch_message_batch as _wcdb_fetch_message_batch,
-    get_avatar_urls as _wcdb_get_avatar_urls,
     get_display_names as _wcdb_get_display_names,
     get_message_count as _wcdb_get_message_count,
     get_messages as _wcdb_get_messages,
     get_sessions as _wcdb_get_sessions,
     open_message_cursor as _wcdb_open_message_cursor,
-    resolve_account_native_wxid as _wcdb_resolve_account_native_wxid,
 )
 from .voice_transcription import (
     VoiceTranscriptionConfig,
@@ -1857,10 +1854,8 @@ class ChatExportManager:
         job: ExportJob,
         account_dir: Path,
         *,
-        report_outcome: bool = True,
         voice_activity_key: Optional[str] = None,
     ) -> None:
-        outcome: str | None = None
         try:
             if voice_activity_key is None and bool((job.options or {}).get("transcribeVoice")) and not bool(
                 (job.options or {}).get("privacyMode")
@@ -1876,19 +1871,14 @@ class ChatExportManager:
             if bool((job.options or {}).get("transcribeVoice")) and job.voice_cache_generation is None:
                 job.voice_cache_generation = capture_voice_transcript_cache_generation()
             self._run_job(job, account_dir)
-            if job.status == "done":
-                outcome = "export_completed"
         except Exception as e:
             logger.exception(f"export job failed: {job.export_id}: {e}")
             with self._lock:
                 job.status = "error"
                 job.error = str(e)
                 job.finished_at = time.time()
-            outcome = "export_failed"
         finally:
             release_voice_model_activity(voice_activity_key or "")
-            if report_outcome and outcome is not None:
-                record_product_event(outcome)
 
     def run_prepared_archive(
         self,
@@ -1935,7 +1925,7 @@ class ChatExportManager:
                 "_preparedConversations": prepared,
             },
         )
-        self._run_job_safe(job, Path(account_dir), report_outcome=False)
+        self._run_job_safe(job, Path(account_dir))
         return job
 
     def _should_cancel(self, job: ExportJob) -> bool:

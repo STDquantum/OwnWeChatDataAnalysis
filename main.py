@@ -32,7 +32,6 @@ import wechat_decrypt_tool
 from wechat_decrypt_tool.desktop_parent_watchdog import (
     start_desktop_parent_watchdog_from_env,
 )
-from wechat_decrypt_tool.native_core_client import configure_native_core_entrypoint
 from wechat_decrypt_tool.runtime_settings import (
     read_effective_backend_host,
     read_effective_backend_port,
@@ -42,12 +41,9 @@ from wechat_decrypt_tool.runtime_settings import (
 def main():
     """启动微信解密工具API服务"""
     start_desktop_parent_watchdog_from_env()
-    # WCE_FREE_BACKEND=1：不加载闭源 wechatdb_client.dll / broker，改用 wce_free 的
-    # clean-room 实现（逐页 SQLCipher 解密 + 明文库查询）。
-    if os.environ.get("WCE_FREE_BACKEND", "0") != "1":
-        configure_native_core_entrypoint()
-    else:
-        print("native core: 已跳过（WCE_FREE_BACKEND=1，使用 wce_free 后端）")
+    # 本地仅保留 wce_free clean-room 后端（逐页 SQLCipher 解密 + 明文库查询），
+    # 不再加载闭源 native core（client.dll / broker.exe / 租约）。
+    print("native core: 不加载（仅 wce_free clean-room 后端）")
     host, host_source = read_effective_backend_host(default="127.0.0.1")
     port, port_source = read_effective_backend_port(default=10392)
     access_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
