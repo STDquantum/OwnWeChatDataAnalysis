@@ -55,6 +55,7 @@ pnpm-lock.yaml
 /private-native/macos-xkey/
 
 # Electron desktop app
+/.local-desktop-profile/
 /desktop/node_modules/
 /desktop/dist/
 /desktop/dist-controlled-*/

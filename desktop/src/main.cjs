@@ -83,6 +83,12 @@ function setWindowTitleBarTheme(win, theme) {
   }
 }
 
+// The local launcher can use a separate profile and single-instance lock from
+// the installed application. Set this before requesting the lock or app ready.
+if (!app.isPackaged && process.env.WECHAT_TOOL_DESKTOP_PROFILE) {
+  app.setPath("userData", path.resolve(process.env.WECHAT_TOOL_DESKTOP_PROFILE));
+}
+
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   // If we allow a second instance to boot it will try to spawn another backend on the same port.
