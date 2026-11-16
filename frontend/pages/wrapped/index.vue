@@ -1514,7 +1514,7 @@ onMounted(async () => {
   await chatAccountsStore.ensureLoaded()
   if (!accountPinnedByQuery) account.value = String(selectedAccount.value || '').trim()
   accountSyncReady = true
-  // Auto-generate once if we already have chat accounts (direct WCDB or legacy), to match "one click" expectations.
+  // Auto-generate once if we already have chat accounts (snapshot or legacy), to match "one click" expectations.
   if (accounts.value.length > 0) {
     await reload()
   }

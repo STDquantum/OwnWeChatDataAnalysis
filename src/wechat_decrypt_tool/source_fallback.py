@@ -18,11 +18,11 @@ def _source_name(value: Any, default: str) -> str:
     return normalize_data_source(value, default)
 
 
-def humanize_wcdb_failure(reason: Any) -> str:
+def humanize_realtime_failure(reason: Any) -> str:
     raw = str(reason or "").strip()
     lowered = raw.lower()
     if not raw:
-        return "WCDB 实时连接暂时不可用"
+        return "实时读取暂时不可用"
     if "missing db key" in lowered or "invalid db key" in lowered:
         return "当前账号缺少可用的数据库密钥"
     if "cannot resolve db_storage" in lowered:
@@ -30,13 +30,13 @@ def humanize_wcdb_failure(reason: Any) -> str:
     if "session db not found" in lowered or "cannot find session db" in lowered:
         return "找不到微信实时数据库 session.db"
     if "sidecar" in lowered and ("unavailable" in lowered or "exited" in lowered):
-        return "WCDB 辅助进程暂时不可用"
+        return "实时辅助进程暂时不可用"
     if "timed out" in lowered or "timeout" in lowered:
-        return "WCDB 实时连接超时"
+        return "实时读取超时"
     if "open_account" in lowered or "open account" in lowered:
-        return "WCDB 无法打开当前账号的实时数据库"
+        return "无法打开当前账号的实时数据库"
     if "recently failed" in lowered:
-        return "WCDB 实时连接刚刚失败"
+        return "实时读取刚刚失败"
     return raw[:240]
 
 
@@ -63,7 +63,7 @@ def build_source_fallback_meta(
     message = ""
     if fallback_active:
         message = (
-            f"实时更新暂时不可用：{humanize_wcdb_failure(raw_reason)}。"
+            f"实时更新暂时不可用：{humanize_realtime_failure(raw_reason)}。"
             "当前显示已解密数据库快照，期间的新消息不会自动更新。"
         )
         if retry_after > 0:

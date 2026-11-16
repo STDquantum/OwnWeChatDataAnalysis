@@ -293,13 +293,13 @@ def _run_helper(
         hex(breakpoint_address),
     ]
     if probe_page1_path is not None:
-        command.extend(["--page1-file", str(probe_page1_path.expanduser())])
+        command.extend(["--page1-file", probe_page1_path.expanduser().as_posix()])
     elif probe_db_path is not None:
-        command.extend(["--database", str(probe_db_path.expanduser())])
+        command.extend(["--database", probe_db_path.expanduser().as_posix()])
     if mode == "capture":
         command.extend(["--timeout", str(max(int(timeout), 30))])
     if ready_file is not None:
-        command.extend(["--ready-file", str(ready_file.expanduser())])
+        command.extend(["--ready-file", ready_file.expanduser().as_posix()])
     if transaction_id:
         command.extend(["--transaction-id", transaction_id])
 

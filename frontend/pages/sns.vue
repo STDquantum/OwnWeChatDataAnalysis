@@ -3554,7 +3554,6 @@ const describeSnsSyncFailure = (failure) => {
   }
   if (
     status === 404
-    || searchable.includes('wcdb realtime not available')
     || searchable.includes('realtime_not_available')
   ) {
     return '实时组件未连接，请确认微信已登录且数据库密钥有效；当前显示本地快照'
@@ -3732,7 +3731,7 @@ const loadPosts = async ({ reset }) => {
       isLoading.value = false
 
       // Auto-trigger next page when we're already near bottom (e.g. first page too short to scroll,
-      // or we need to continue paging from cache after WCDB "visible subset" ends).
+      // or we need to continue paging from cache after the feed "visible subset" ends).
       if (process.client) {
         setTimeout(async () => {
           try {

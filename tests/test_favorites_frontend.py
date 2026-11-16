@@ -6,10 +6,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class TestFavoritesFrontend(unittest.TestCase):
-    def test_api_always_requests_realtime_favorites(self):
+    def test_api_requests_favorites_without_hardcoded_realtime(self):
         source = (ROOT / "frontend" / "composables" / "useApi.js").read_text(encoding="utf-8")
         self.assertIn("const listFavorites = async", source)
-        self.assertIn("query.set('source', 'realtime')", source)
+        self.assertIn("if (params && params.source) query.set('source', params.source)", source)
+        self.assertNotIn("query.set('source', 'realtime')", source)
         self.assertIn("request('/favorites'", source)
         self.assertIn("listFavorites,", source)
 

@@ -10,13 +10,6 @@ const {
   shell,
   session,
 } = require("electron");
-let autoUpdater = null;
-let autoUpdaterLoadError = null;
-try {
-  ({ autoUpdater } = require("electron-updater"));
-} catch (err) {
-  autoUpdaterLoadError = err;
-}
 const { spawn, spawnSync } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -44,11 +37,6 @@ const {
   shouldRetryBackendOnDifferentPort,
 } = require("./backend-startup.cjs");
 const { loadWithRedirect, resolveDesktopUiUrl } = require("./renderer-startup.cjs");
-const {
-  configurePrivatePkiUpdateVerification,
-  resolvePrivatePkiRuntime,
-} = require("./windows-private-pki-runtime.cjs");
-const { ensureMacosPrivatePkiTrust } = require("./macos-private-pki-runtime.cjs");
 
 const DEFAULT_BACKEND_HOST = "127.0.0.1";
 const LAN_BACKEND_HOST = "0.0.0.0";
@@ -535,19 +523,6 @@ function removeAccountFamilyFromKeyStore(outputDir, accountName) {
   }
 }
 
-function clearNativeCoreRawKeyCache() {
-  const dataDir = resolveDataDir();
-  if (!dataDir) return false;
-  const cacheDir = path.join(dataDir, ".native-core-cache-v1");
-  try {
-    if (!fs.existsSync(cacheDir)) return false;
-    fs.rmSync(cacheDir, { recursive: true, force: true });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function deleteAccountDataFromDisk(account) {
   const { outputDir, databasesDir, accountName, accountDir } = resolveAccountDirInOutput(account);
   if (!fs.existsSync(accountDir) || !fs.statSync(accountDir).isDirectory()) {
@@ -608,7 +583,6 @@ async function deleteAccountDataFromDisk(account) {
       fs.rmSync(familyAccountDir, { recursive: true, force: true });
     }
     const removedKeyCache = removeAccountFamilyFromKeyStore(outputDir, accountName);
-    const removedNativeCoreCache = clearNativeCoreRawKeyCache();
     const accounts = listDecryptedAccountsOnDisk(databasesDir);
     result = {
       status: "success",
@@ -616,7 +590,6 @@ async function deleteAccountDataFromDisk(account) {
       accounts,
       default_account: accounts.length ? accounts[0] : null,
       removed_key_cache: removedKeyCache,
-      removed_native_core_cache: removedNativeCoreCache,
     };
   } finally {
     if (wasBackendRunning) {
@@ -783,8 +756,6 @@ function loadDesktopSettings() {
     // 'tray' (default): closing the window hides it to the system tray.
     // 'exit': closing the window quits the app.
     closeBehavior: "tray",
-    // When set, suppress the auto-update prompt for this exact version.
-    ignoredUpdateVersion: "",
     // Backend (FastAPI) listens on this port. Used in packaged builds.
     backendPort: DEFAULT_BACKEND_PORT,
     // Custom output dir; empty string means use the default dataDir/output.
@@ -936,18 +907,6 @@ function setCloseBehavior(next) {
   desktopSettings.closeBehavior = v === "exit" ? "exit" : "tray";
   persistDesktopSettings();
   return desktopSettings.closeBehavior;
-}
-
-function getIgnoredUpdateVersion() {
-  const v = String(loadDesktopSettings()?.ignoredUpdateVersion || "").trim();
-  return v || "";
-}
-
-function setIgnoredUpdateVersion(version) {
-  loadDesktopSettings();
-  desktopSettings.ignoredUpdateVersion = String(version || "").trim();
-  persistDesktopSettings();
-  return desktopSettings.ignoredUpdateVersion;
 }
 
 async function applyOutputDirChange(nextValue) {
@@ -1213,53 +1172,6 @@ async function refreshRendererCacheForPackagedUi() {
   persistDesktopSettings();
 }
 
-function parseEnvBool(value) {
-  if (value == null) return null;
-  const v = String(value).trim().toLowerCase();
-  if (!v) return null;
-  if (v === "1" || v === "true" || v === "yes" || v === "y" || v === "on") return true;
-  if (v === "0" || v === "false" || v === "no" || v === "n" || v === "off") return false;
-  return null;
-}
-
-let autoUpdateEnabledCache = null;
-function isAutoUpdateEnabled() {
-  if (autoUpdateEnabledCache != null) return !!autoUpdateEnabledCache;
-
-  const forced = parseEnvBool(process.env.AUTO_UPDATE_ENABLED);
-  let enabled = forced != null ? forced : !!app.isPackaged;
-  if (enabled && !autoUpdater) {
-    enabled = false;
-    logMain(
-      `[main] auto-update disabled: electron-updater unavailable: ${autoUpdaterLoadError?.message || "unknown error"}`
-    );
-  }
-
-  // In packaged builds electron-updater reads update config from app-update.yml.
-  // If missing, treat auto-update as disabled to avoid noisy errors.
-  if (enabled && app.isPackaged) {
-    try {
-      const updateConfigPath = path.join(process.resourcesPath, "app-update.yml");
-      if (!fs.existsSync(updateConfigPath)) {
-        enabled = false;
-        logMain(`[main] auto-update disabled: missing ${updateConfigPath}`);
-      }
-    } catch (err) {
-      enabled = false;
-      logMain(`[main] auto-update disabled: failed to check app-update.yml: ${err?.message || err}`);
-    }
-  }
-
-  autoUpdateEnabledCache = enabled;
-  return enabled;
-}
-
-let autoUpdaterInitialized = false;
-let updateDownloadInProgress = false;
-let installOnDownload = false;
-let updateDownloaded = false;
-let lastUpdateInfo = null;
-
 function sendToRenderer(channel, payload) {
   try {
     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -1392,294 +1304,6 @@ function runOutputDirWorker(action, payload, onProgress) {
   });
 }
 
-function looksLikeHtml(input) {
-  if (!input) return false;
-  const s = String(input);
-  if (!s.includes("<") || !s.includes(">")) return false;
-  // Be conservative: only treat the note as HTML if it contains common tags we expect from GitHub-rendered bodies.
-  return /<(p|div|br|ul|ol|li|a|strong|em|tt|code|pre|h[1-6])\b/i.test(s);
-}
-
-function htmlToPlainText(html) {
-  if (!html) return "";
-
-  let text = String(html);
-
-  // Drop script/style blocks entirely.
-  text = text.replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "");
-  text = text.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "");
-
-  // Keep links readable after stripping tags.
-  text = text.replace(
-    /<a\s+[^>]*href=(["'])([^"']+)\1[^>]*>([\s\S]*?)<\/a>/gi,
-    (_m, _q, href, inner) => {
-      const innerText = String(inner).replace(/<[^>]*>/g, "").trim();
-      const url = String(href || "").trim();
-      if (!url) return innerText;
-      if (!innerText) return url;
-      return `${innerText} (${url})`;
-    }
-  );
-
-  // Preserve line breaks / list structure before stripping remaining tags.
-  text = text.replace(/<\s*br\s*\/?>/gi, "\n");
-  text = text.replace(/<\/\s*(p|div|h1|h2|h3|h4|h5|h6)\s*>/gi, "\n");
-  text = text.replace(/<\s*li[^>]*>/gi, "- ");
-  text = text.replace(/<\/\s*li\s*>/gi, "\n");
-  text = text.replace(/<\/\s*(ul|ol)\s*>/gi, "\n");
-
-  // Strip remaining tags.
-  text = text.replace(/<[^>]*>/g, "");
-
-  // Decode the handful of entities we commonly see from GitHub-rendered HTML.
-  const named = {
-    nbsp: " ",
-    amp: "&",
-    lt: "<",
-    gt: ">",
-    quot: '"',
-    apos: "'",
-    "#39": "'",
-  };
-  text = text.replace(/&([a-z0-9#]+);/gi, (m, name) => {
-    const key = String(name || "").toLowerCase();
-    if (named[key] != null) return named[key];
-
-    // Numeric entities (decimal / hex).
-    const decMatch = key.match(/^#(\d+)$/);
-    if (decMatch) {
-      const n = Number(decMatch[1]);
-      if (Number.isFinite(n) && n >= 0 && n <= 0x10ffff) {
-        try {
-          return String.fromCodePoint(n);
-        } catch {
-          return m;
-        }
-      }
-      return m;
-    }
-
-    const hexMatch = key.match(/^#x([0-9a-f]+)$/i);
-    if (hexMatch) {
-      const n = Number.parseInt(hexMatch[1], 16);
-      if (Number.isFinite(n) && n >= 0 && n <= 0x10ffff) {
-        try {
-          return String.fromCodePoint(n);
-        } catch {
-          return m;
-        }
-      }
-      return m;
-    }
-
-    return m;
-  });
-
-  // Normalize whitespace/newlines.
-  text = text.replace(/\r\n/g, "\n");
-  text = text.replace(/\n{3,}/g, "\n\n");
-  return text.trim();
-}
-
-function normalizeReleaseNotes(releaseNotes) {
-  if (!releaseNotes) return "";
-
-  const normalizeText = (value) => {
-    if (value == null) return "";
-    const raw = typeof value === "string" ? value : String(value);
-    const trimmed = raw.trim();
-    if (!trimmed) return "";
-    if (looksLikeHtml(trimmed)) return htmlToPlainText(trimmed);
-    return trimmed;
-  };
-
-  if (typeof releaseNotes === "string") return normalizeText(releaseNotes);
-  if (Array.isArray(releaseNotes)) {
-    const parts = [];
-    for (const item of releaseNotes) {
-      const version = item?.version ? String(item.version) : "";
-      const note = item?.note;
-      const noteText =
-        typeof note === "string" ? note : note != null ? JSON.stringify(note, null, 2) : "";
-      const block = [version ? `v${version}` : "", normalizeText(noteText)]
-        .filter(Boolean)
-        .join("\n");
-      if (block) parts.push(block);
-    }
-    return parts.join("\n\n");
-  }
-  try {
-    return normalizeText(JSON.stringify(releaseNotes, null, 2));
-  } catch {
-    return normalizeText(releaseNotes);
-  }
-}
-
-function initAutoUpdater() {
-  if (autoUpdaterInitialized) return;
-  autoUpdaterInitialized = true;
-
-  // Configure auto-updater (align with WeFlow).
-  autoUpdater.autoDownload = false;
-  // Don't install automatically on quit; let the user choose when to restart/install.
-  autoUpdater.autoInstallOnAppQuit = false;
-  autoUpdater.disableDifferentialDownload = true;
-  configurePrivatePkiUpdateVerification(autoUpdater, {
-    isPackaged: app.isPackaged,
-    platform: process.platform,
-    resourcesPath: process.resourcesPath,
-  });
-
-  autoUpdater.on("download-progress", (progress) => {
-    sendToRenderer("app:downloadProgress", progress);
-    const percent = Number(progress?.percent || 0);
-    if (Number.isFinite(percent) && percent > 0) {
-      setWindowProgressBar(Math.max(0, Math.min(1, percent / 100)));
-    }
-  });
-
-  autoUpdater.on("update-downloaded", () => {
-    updateDownloadInProgress = false;
-    updateDownloaded = true;
-    installOnDownload = false;
-    setWindowProgressBar(-1);
-
-    const payload = {
-      version: lastUpdateInfo?.version ? String(lastUpdateInfo.version) : "",
-      releaseNotes: normalizeReleaseNotes(lastUpdateInfo?.releaseNotes),
-    };
-    sendToRenderer("app:updateDownloaded", payload);
-
-    try {
-      // If the window is hidden to tray, show a lightweight hint instead of forcing UI focus.
-      tray?.displayBalloon?.({
-        title: "更新已下载完成",
-        content: "可在弹窗中选择“立即重启安装”，或稍后再安装。",
-      });
-    } catch {}
-  });
-
-  autoUpdater.on("error", (err) => {
-    updateDownloadInProgress = false;
-    installOnDownload = false;
-    updateDownloaded = false;
-    setWindowProgressBar(-1);
-    const message = err?.message || String(err);
-    logMain(`[main] autoUpdater error: ${message}`);
-    sendToRenderer("app:updateError", { message });
-  });
-}
-
-function getTransitionUpdateInfo() {
-  if (!app.isPackaged || app.getVersion() !== "2.10.1") return null;
-
-  const downloads = [
-    { platform: "win32", arch: "x64", label: "Windows x64 高级版 2.6.0.1", version: "2.6.0.1", url: "https://dl.fqyw.love/desktop-updates/windows/WeChatDataAnalysis-Advanced-Unlimited-2.6.0.1-Setup.exe" },
-    { platform: "win32", arch: "arm64", label: "Windows ARM64 高级版 2.6.0.1", version: "2.6.0.1", url: "https://dl.fqyw.love/desktop-updates/windows-arm64/WeChatDataAnalysis-Advanced-Unlimited-2.6.0.1-win-arm64-Setup.exe" },
-    { platform: "darwin", arch: "arm64", label: "macOS ARM64 高级版 2.6.0.1", version: "2.6.0.1", url: "https://dl.fqyw.love/desktop-updates/mac/WeChatDataAnalysis-Advanced-Unlimited-2.6.0.1-mac-arm64.dmg" },
-    { platform: "linux", arch: "x64", label: "Linux x64 高级版 1.0.3.0", version: "1.0.3.0", url: "https://dl.fqyw.love/desktop-updates/linux/WeChatDataAnalysis-Web-Unlimited-1.0.3.0-linux-x86_64.tar.gz" },
-    { platform: "linux", arch: "arm64", label: "Linux ARM64 高级版 1.0.3.0", version: "1.0.3.0", url: "https://dl.fqyw.love/desktop-updates/linux/WeChatDataAnalysis-Web-Unlimited-1.0.3.0-linux-arm64.tar.gz" },
-  ];
-  const download = downloads.find((item) => item.platform === process.platform && item.arch === process.arch)
-    || downloads.find((item) => item.platform === process.platform);
-  if (!download) return null;
-
-  return {
-    hasUpdate: true,
-    enabled: true,
-    version: download.version,
-    manualDownloadUrl: download.url,
-    releaseNotes: [
-      "高级版安装包请使用浏览器下载，下载后手动安装。",
-      ...downloads.map((item) => `[${item.label}](${item.url})`),
-    ].join("\n"),
-  };
-}
-
-async function checkForUpdatesInternal() {
-  const enabled = isAutoUpdateEnabled();
-  if (!enabled) return { hasUpdate: false, enabled: false };
-
-  const manualUpdate = getTransitionUpdateInfo();
-  if (manualUpdate) return manualUpdate;
-
-  initAutoUpdater();
-
-  try {
-    const result = await autoUpdater.checkForUpdates();
-    const updateInfo = result?.updateInfo;
-    lastUpdateInfo = updateInfo || null;
-    const latestVersion = updateInfo?.version ? String(updateInfo.version) : "";
-
-    if (result?.isUpdateAvailable && latestVersion) {
-      return {
-        hasUpdate: true,
-        enabled: true,
-        version: latestVersion,
-        releaseNotes: normalizeReleaseNotes(updateInfo?.releaseNotes),
-      };
-    }
-
-    return { hasUpdate: false, enabled: true };
-  } catch (err) {
-    const message = err?.message || String(err);
-    logMain(`[main] checkForUpdates failed: ${message}`);
-    return { hasUpdate: false, enabled: true, error: message };
-  }
-}
-
-async function downloadAndInstallInternal() {
-  if (!isAutoUpdateEnabled()) {
-    throw new Error("自动更新已禁用");
-  }
-  const manualUpdate = getTransitionUpdateInfo();
-  if (manualUpdate) {
-    await shell.openExternal(manualUpdate.manualDownloadUrl);
-    return { success: true };
-  }
-  initAutoUpdater();
-
-  if (updateDownloadInProgress) {
-    throw new Error("正在下载更新中，请稍候…");
-  }
-
-  updateDownloadInProgress = true;
-  installOnDownload = true;
-  updateDownloaded = false;
-  setWindowProgressBar(0);
-
-  try {
-    // Ensure update info is up-to-date (downloadUpdate relies on the last check).
-    await autoUpdater.checkForUpdates();
-    await autoUpdater.downloadUpdate();
-    return { success: true };
-  } catch (err) {
-    updateDownloadInProgress = false;
-    installOnDownload = false;
-    setWindowProgressBar(-1);
-    throw err;
-  }
-}
-
-function checkForUpdatesOnStartup() {
-  if (!isAutoUpdateEnabled()) return;
-  if (!app.isPackaged) return; // keep dev noise-free by default
-
-  setTimeout(async () => {
-    const result = await checkForUpdatesInternal();
-    if (!result?.hasUpdate) return;
-
-    const ignored = getIgnoredUpdateVersion();
-    if (ignored && ignored === result.version) return;
-
-    sendToRenderer("app:updateAvailable", {
-      version: result.version,
-      releaseNotes: result.releaseNotes || "",
-      manualDownloadUrl: result.manualDownloadUrl || "",
-    });
-  }, 3000);
-}
-
 function getTrayIconPath() {
   if (process.platform === "darwin") {
     const packaged = path.join(process.resourcesPath, "icon.png");
@@ -1773,90 +1397,6 @@ function createTray() {
         {
           label: "显示",
           click: () => requestMainWindow("tray-menu"),
-        },
-        {
-          label: "检查更新...",
-          click: async () => {
-            try {
-              if (!isAutoUpdateEnabled()) {
-                await dialog.showMessageBox({
-                  type: "info",
-                  title: "检查更新",
-                  message: "自动更新已禁用（仅打包版本可用）。",
-                  buttons: ["确定"],
-                  noLink: true,
-                });
-                return;
-              }
-
-              const result = await checkForUpdatesInternal();
-              if (result?.error) {
-                await dialog.showMessageBox({
-                  type: "error",
-                  title: "检查更新失败",
-                  message: result.error,
-                  buttons: ["确定"],
-                  noLink: true,
-                });
-                return;
-              }
-
-              if (result?.hasUpdate && result?.version) {
-                const { response } = await dialog.showMessageBox({
-                  type: "info",
-                  title: result.manualDownloadUrl ? "高级版下载" : "发现新版本",
-                  message: result.manualDownloadUrl
-                    ? `高级版 ${result.version} 已可下载，是否用浏览器下载？`
-                    : `发现新版本 ${result.version}，是否立即更新？`,
-                  detail: result.releaseNotes ? `更新内容：\n${result.releaseNotes}` : undefined,
-                  buttons: [result.manualDownloadUrl ? "浏览器下载" : "立即更新", "稍后", "忽略此版本"],
-                  defaultId: 0,
-                  cancelId: 1,
-                  noLink: true,
-                });
-
-                if (response === 0) {
-                  try {
-                    await downloadAndInstallInternal();
-                  } catch (err) {
-                    const message = err?.message || String(err);
-                    logMain(`[main] downloadAndInstall failed (tray): ${message}`);
-                    await dialog.showMessageBox({
-                      type: "error",
-                      title: "更新失败",
-                      message,
-                      buttons: ["确定"],
-                      noLink: true,
-                    });
-                  }
-                } else if (response === 2) {
-                  try {
-                    setIgnoredUpdateVersion(result.version);
-                  } catch {}
-                }
-
-                return;
-              }
-
-              await dialog.showMessageBox({
-                type: "info",
-                title: "检查更新",
-                message: "当前已是最新版本。",
-                buttons: ["确定"],
-                noLink: true,
-              });
-            } catch (err) {
-              const message = err?.message || String(err);
-              logMain(`[main] tray check updates failed: ${message}`);
-              await dialog.showMessageBox({
-                type: "error",
-                title: "检查更新失败",
-                message,
-                buttons: ["确定"],
-                noLink: true,
-              });
-            }
-          },
         },
         {
           type: "separator",
@@ -1974,24 +1514,6 @@ function getFfmpegPath() {
   }
 }
 
-function clearLegacyWcdbEnvironment(targetEnv = process.env) {
-  const names = [
-    "WECHAT_TOOL_WCDB_SIDECAR",
-    "WECHAT_TOOL_WCDB_SIDECAR_URL",
-    "WECHAT_TOOL_WCDB_SIDECAR_TOKEN",
-    "WECHAT_TOOL_WCDB_SIDECAR_HOST",
-    "WECHAT_TOOL_WCDB_SIDECAR_PORT",
-    "WECHAT_TOOL_WCDB_API_DLL_PATH",
-    "WECHAT_TOOL_WCDB_DLL_DIR",
-    "WECHAT_TOOL_WCDB_RESOURCE_PATHS",
-    "WECHAT_TOOL_KOFFI_DIR",
-  ];
-  for (const name of names) {
-    delete process.env[name];
-    if (targetEnv && targetEnv !== process.env) delete targetEnv[name];
-  }
-}
-
 function startBackend() {
   // clean-room 模式：外部已用 wce_free 后端启动（无 broker/client/租约），直接复用
   if (String(process.env.WCE_FREE_BACKEND || "").trim() === "1") {
@@ -2023,7 +1545,6 @@ function startBackend() {
   // Never turn the backend (or the Electron main process) globally into Node.
   // Python scopes this flag to the single WASM helper subprocess.
   delete env.ELECTRON_RUN_AS_NODE;
-  clearLegacyWcdbEnvironment(env);
   logMain(
     `[main] startBackend packaged=${app.isPackaged} port=${env.WECHAT_TOOL_PORT} dataDir=${env.WECHAT_TOOL_DATA_DIR} outputDir=${env.WECHAT_TOOL_OUTPUT_DIR}`
   );
@@ -2547,7 +2068,7 @@ async function captureRegionToPngBuffer(wc, options = {}) {
 
 // --- 零依赖 ZIP（store 模式，压缩方法 0）--------------------------------------
 // PNG 内部已经是 deflate，再压一遍几乎不省体积，所以直接 store：
-// 少一个依赖（desktop/package.json 只想留 electron-updater / ffmpeg-static），
+// 少一个压缩库依赖，
 // 产物依然是标准合法 zip。文件都是几 MB 级别，不需要 zip64。
 const ZIP_CRC32_TABLE = (() => {
   const table = new Int32Array(256);
@@ -2841,15 +2362,6 @@ function registerWindowIpc() {
     }
   });
 
-  ipcMain.handle("app:getVersion", () => {
-    try {
-      return app.getVersion();
-    } catch (err) {
-      logMain(`[main] getVersion failed: ${err?.message || err}`);
-      return "";
-    }
-  });
-
   ipcMain.handle("app:getOutputDirInfo", () => {
     try {
       return getOutputDirInfo();
@@ -3101,43 +2613,6 @@ function registerWindowIpc() {
     }
   });
 
-  ipcMain.handle("app:checkForUpdates", async () => {
-    return await checkForUpdatesInternal();
-  });
-
-  ipcMain.handle("app:downloadAndInstall", async () => {
-    return await downloadAndInstallInternal();
-  });
-
-  ipcMain.handle("app:installUpdate", async () => {
-    if (!isAutoUpdateEnabled()) {
-      throw new Error("自动更新已禁用");
-    }
-    initAutoUpdater();
-    if (!updateDownloaded) {
-      throw new Error("更新尚未下载完成");
-    }
-
-    try {
-      // Safety: remove legacy `output` junctions in the install dir before triggering the NSIS update/uninstall.
-      // Some uninstall flows may traverse reparse points and delete the real per-user output directory.
-      try {
-        ensureOutputLink();
-      } catch {}
-      autoUpdater.quitAndInstall(false, true);
-      return { success: true };
-    } catch (err) {
-      const message = err?.message || String(err);
-      logMain(`[main] installUpdate failed: ${message}`);
-      throw new Error(message);
-    }
-  });
-
-  ipcMain.handle("app:ignoreUpdate", async (_event, version) => {
-    setIgnoredUpdateVersion(version);
-    return { success: true };
-  });
-
   ipcMain.handle("dialog:chooseDirectory", async (_event, options) => {
     try {
       const result = await dialog.showOpenDialog({
@@ -3286,18 +2761,6 @@ async function ensureMainWindowReady() {
 
 async function main() {
   await app.whenReady();
-  if (app.isPackaged && process.platform === "win32") {
-    resolvePrivatePkiRuntime(process.resourcesPath);
-  }
-  if (app.isPackaged && process.platform === "darwin") {
-    const evidence = ensureMacosPrivatePkiTrust({
-      executablePath: process.execPath,
-      resourcesPath: process.resourcesPath,
-    });
-    logMain(
-      `[private-pki] macos userTrust=${evidence.alreadyTrusted ? "cached" : "installed"} root=${evidence.rootSha256.slice(0, 12)} verifiedTargets=${evidence.verifiedTargetCount}`
-    );
-  }
   await refreshRendererCacheForPackagedUi();
   Menu.setApplicationMenu(null);
   registerWindowIpc();
@@ -3313,9 +2776,6 @@ async function main() {
   logMain(`[main] app.isPackaged=${app.isPackaged} argv=${JSON.stringify(process.argv)}`);
 
   await ensureMainWindowReady();
-
-  // Auto-check updates once after the first UI load (packaged builds only).
-  checkForUpdatesOnStartup();
 }
 
 app.on("window-all-closed", () => {

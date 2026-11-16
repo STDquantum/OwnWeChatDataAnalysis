@@ -346,8 +346,6 @@ class TestChatSearchIndexTargets(unittest.TestCase):
 
             with (
                 patch.object(chat_router, "_resolve_account_dir", return_value=account_dir),
-                patch.object(chat_router, "_wcdb_get_messages", side_effect=AssertionError("search must use decrypted index")),
-                patch.object(chat_router, "_wcdb_get_display_names", return_value={}),
                 patch.object(chat_router, "_load_group_nickname_map", return_value={}),
             ):
                 resp = asyncio.run(
@@ -376,11 +374,6 @@ class TestChatSearchIndexTargets(unittest.TestCase):
 
             with (
                 patch.object(chat_router, "_resolve_account_dir", return_value=account_dir),
-                patch.object(
-                    chat_router.WCDB_REALTIME,
-                    "ensure_connected",
-                    side_effect=AssertionError("native enrichment must stay off"),
-                ) as ensure_connected,
                 patch.object(chat_router, "_load_group_nickname_map", return_value={}) as group_names,
             ):
                 resp = asyncio.run(
@@ -398,7 +391,6 @@ class TestChatSearchIndexTargets(unittest.TestCase):
 
             self.assertEqual(resp.get("status"), "success")
             self.assertEqual(len(resp.get("hits") or []), 2)
-            ensure_connected.assert_not_called()
             self.assertFalse(group_names.call_args.kwargs["allow_native_fallback"])
 
     def test_high_frequency_single_character_search_uses_recent_probe(self):
@@ -428,8 +420,6 @@ class TestChatSearchIndexTargets(unittest.TestCase):
             with (
                 patch.dict(os.environ, {"WECHAT_CHAT_SEARCH_SINGLE_CHAR_RECENT_MIN_DOCS": "1"}),
                 patch.object(chat_router, "_resolve_account_dir", return_value=account_dir),
-                patch.object(chat_router, "_wcdb_get_messages", side_effect=AssertionError("search must use decrypted index")),
-                patch.object(chat_router, "_wcdb_get_display_names", return_value={}),
                 patch.object(chat_router, "_load_group_nickname_map", return_value={}),
             ):
                 resp = asyncio.run(

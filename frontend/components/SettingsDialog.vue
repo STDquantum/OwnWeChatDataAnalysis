@@ -592,37 +592,6 @@
             </div>
           </section>
 
-          <section ref="updatesSectionRef">
-            <div class="mb-2.5 text-[12px] font-bold text-[#999] tracking-widest">更新</div>
-            <div class="overflow-hidden rounded-[10px] border border-[#e7e7e7] bg-white divide-y divide-[#ececec]">
-              <div class="px-3.5 py-3">
-                <div class="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between">
-                  <div class="min-w-0 flex-1">
-                    <div class="text-[13px] font-medium text-[#222]">当前版本</div>
-                    <div class="mt-0.5 text-[11px] text-[#909090]">{{ desktopVersionText }}</div>
-                  </div>
-                  <button
-                    type="button"
-                    class="shrink-0 rounded-[6px] border border-[#e2e2e2] bg-[#fafafa] px-2.5 py-1 text-[12px] text-[#222] transition hover:bg-[#f0f0f0] disabled:cursor-not-allowed disabled:opacity-50"
-                    :disabled="!isDesktopEnv || desktopUpdate.manualCheckLoading.value"
-                    @click="onDesktopCheckUpdates"
-                  >
-                    {{ desktopUpdate.manualCheckLoading.value ? '检查中...' : '检查桌面版更新' }}
-                  </button>
-                </div>
-                <div v-if="desktopUpdate.lastCheckMessage.value" class="mt-2 rounded-[6px] bg-[#f9f9f9] border border-[#eee] px-2.5 py-1.5 text-[11px] text-[#666] whitespace-pre-wrap break-words">
-                  <ErrorNotice
-                    v-if="desktopUpdateLastCheckFailed"
-                    :message="desktopUpdate.lastCheckMessage.value"
-                    compact
-                    manual
-                  />
-                  <template v-else>{{ desktopUpdate.lastCheckMessage.value }}</template>
-                </div>
-              </div>
-            </div>
-          </section>
-
           <section ref="snsSectionRef">
             <div class="mb-2.5 text-[12px] font-bold text-[#999] tracking-widest">朋友圈</div>
             <div class="overflow-hidden rounded-[10px] border border-[#e7e7e7] bg-white divide-y divide-[#ececec]">
@@ -682,7 +651,6 @@ const settingNavItems = [
   { key: 'keys', label: '数据库与密钥', hint: '密钥查看 / 复制' },
   { key: 'startup', label: '启动偏好', hint: '默认页面' },
   { key: 'media', label: '聊天与媒体', hint: '原图获取' },
-  { key: 'updates', label: '更新', hint: '版本信息 / 检查更新' },
   { key: 'sns', label: '朋友圈', hint: '图片缓存策略' },
 ]
 
@@ -694,17 +662,9 @@ const voiceSectionRef = ref(null)
 const keysSectionRef = ref(null)
 const startupSectionRef = ref(null)
 const mediaSectionRef = ref(null)
-const updatesSectionRef = ref(null)
 const snsSectionRef = ref(null)
 
 const isDesktopEnv = ref(false)
-const desktopUpdate = useDesktopUpdate()
-
-const desktopVersionText = computed(() => {
-  if (!isDesktopEnv.value) return '仅桌面端可用'
-  const v = String(desktopUpdate.currentVersion.value || '').trim()
-  return v || '—'
-})
 
 const desktopDefaultToChatWhenData = ref(true)
 
@@ -939,7 +899,6 @@ const sectionElements = computed(() => [
   { key: 'keys', el: keysSectionRef.value },
   { key: 'startup', el: startupSectionRef.value },
   { key: 'media', el: mediaSectionRef.value },
-  { key: 'updates', el: updatesSectionRef.value },
   { key: 'sns', el: snsSectionRef.value },
 ])
 
@@ -1951,10 +1910,6 @@ const toggleSnsUseCache = () => {
   writeLocalBoolSetting(SNS_SETTING_USE_CACHE_KEY, next)
 }
 
-const onDesktopCheckUpdates = async () => {
-  await desktopUpdate.manualCheck()
-}
-
 const refreshSettingsDialogData = async () => {
   if (!process.client || typeof window === 'undefined') return
 
@@ -1967,7 +1922,6 @@ const refreshSettingsDialogData = async () => {
 
 
   if (isDesktopEnv.value) {
-    void desktopUpdate.initListeners()
     tasks.push(refreshDesktopAutoLaunch())
     tasks.push(refreshDesktopCloseBehavior())
     tasks.push(refreshDesktopOutputDir())
@@ -1991,9 +1945,6 @@ watch(() => props.focusTarget, async () => {
   if (!props.open) return
   await scrollToFocusTarget()
 })
-const desktopUpdateLastCheckFailed = computed(() => /失败|错误|异常/.test(
-  String(desktopUpdate.lastCheckMessage.value || '')
-))
 
 onMounted(async () => {
   if (process.client && typeof window !== 'undefined') {

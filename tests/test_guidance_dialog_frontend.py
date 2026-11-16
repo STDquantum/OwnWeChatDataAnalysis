@@ -32,11 +32,9 @@ def test_detection_guides_cover_login_and_both_directory_types():
 def test_decrypt_guides_replace_native_confirms_and_cover_media_choices():
     source = read_frontend("pages/decrypt.vue")
 
-    assert "window.confirm" not in source
     assert "window.alert" not in source
     assert "title: '获取前请确认微信已登录'" in source
-    assert "title: '是否改用 Hook 获取密钥？'" in source
-    assert "title: '内存扫描失败，是否改用 Hook？'" in source
+    assert "title: '确定使用 Hook 获取数据库密钥？'" in source
     assert "title: '尚未填写图片 XOR 密钥'" in source
     assert "title: '确定暂时跳过图片解密？'" in source
 

@@ -316,7 +316,7 @@ def _load_records(request: Request, req: RecordExportRequest) -> tuple[list[dict
     common = {
         "account": req.account,
         "q": _clean_text(req.query),
-        "source": "realtime",
+        "source": "auto",
     }
     if req.dataset == "favorites":
         return _collect_pages(
@@ -390,7 +390,7 @@ def _load_records(request: Request, req: RecordExportRequest) -> tuple[list[dict
                 )
             normalized = dict(response or {})
             normalized["items"] = normalized.get("data") if isinstance(normalized.get("data"), list) else []
-            normalized["dataSource"] = _clean_text(normalized.get("source")) or "realtime"
+            normalized["dataSource"] = _clean_text(normalized.get("source")) or "decrypted"
             return normalized
 
         return _collect_pages(load_biz_page)
@@ -696,16 +696,17 @@ def _render_html(payload: dict[str, Any]) -> str:
         )
     label = _DATASET_LABELS.get(dataset, dataset)
     selected = "、".join(payload.get("types") or []) or "全部"
+    source_label = "实时库" if _clean_text(payload.get("dataSource")) == "realtime" else "已解密数据"
     return f'''<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{html.escape(label)}导出</title><style>{export_css("records-generic")}</style></head><body><div class="page"><div class="mast"><h1>{html.escape(label)}</h1><div class="meta">账号 {html.escape(_clean_text(payload.get("account")))} · 实时库 · 共 {len(payload.get("items") or [])} 条 · 类型 {html.escape(selected)}</div></div><main>{''.join(cards)}</main></div></body></html>'''
+<title>{html.escape(label)}导出</title><style>{export_css("records-generic")}</style></head><body><div class="page"><div class="mast"><h1>{html.escape(label)}</h1><div class="meta">账号 {html.escape(_clean_text(payload.get("account")))} · {source_label} · 共 {len(payload.get("items") or [])} 条 · 类型 {html.escape(selected)}</div></div><main>{''.join(cards)}</main></div></body></html>'''
 
 
 def _render_txt(payload: dict[str, Any]) -> str:
     lines = [
         f"{_DATASET_LABELS.get(payload['dataset'], payload['dataset'])}导出",
         f"账号: {payload.get('account', '')}",
-        f"数据源: {payload.get('dataSource', 'realtime')}",
+        f"数据源: {payload.get('dataSource', 'decrypted')}",
         f"数量: {len(payload.get('items') or [])}",
         "",
     ]
@@ -816,7 +817,7 @@ def export_records(request: Request, req: RecordExportRequest):
             "account": account,
             "dataset": req.dataset,
             "format": req.format,
-            "dataSource": _clean_text(source_response.get("dataSource")) or "realtime",
+            "dataSource": _clean_text(source_response.get("dataSource")) or "decrypted",
             "outputPath": str(job.zip_path),
             "count": len(items),
             "messagesExported": int(job.progress.messages_exported or 0),
@@ -831,7 +832,7 @@ def export_records(request: Request, req: RecordExportRequest):
         "account": account,
         "username": _clean_text(req.username),
         "subjectName": _clean_text(req.subject_name),
-        "dataSource": _clean_text(source_response.get("dataSource")) or "realtime",
+        "dataSource": _clean_text(source_response.get("dataSource")) or "decrypted",
         "database": _clean_text(source_response.get("database")),
         "query": _clean_text(req.query),
         "types": sorted(selected_types),

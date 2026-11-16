@@ -26,7 +26,7 @@ from urllib.parse import urlencode, urljoin, urlparse
 
 import requests
 
-from .account_identity import resolve_account_self_rowid, resolve_account_self_username, resolve_account_native_wxid as _wcdb_resolve_account_native_wxid
+from .account_identity import resolve_account_self_rowid, resolve_account_self_username, resolve_account_native_wxid
 from .account_source_policy import account_prefers_decrypted_snapshot
 from .chat_helpers import (
     _decode_message_content,
@@ -59,8 +59,6 @@ from .chat_helpers import (
     _split_group_sender_prefix,
     _resolve_msg_table_name_by_map,
 )
-from .chat_realtime_autosync import CHAT_REALTIME_AUTOSYNC
-from .chat_realtime_reader import count_realtime_message_rows_via_exec, iter_realtime_message_rows
 from .chat_incremental_export import (
     ChatFolderContext,
     ChatIncrementalError,
@@ -94,18 +92,6 @@ from .export_integrity import load_wce_integrity_native
 from .export_integrity import write_active_html_zip_integrity
 from .export_integrity import write_zip_integrity_sidecars
 from .xlsx_export import build_xlsx_workbook
-from .wcdb_realtime import (
-    WCDB_REALTIME,
-    WCDBRealtimeError,
-    close_message_cursor as _wcdb_close_message_cursor,
-    exec_query as _wcdb_exec_query,
-    fetch_message_batch as _wcdb_fetch_message_batch,
-    get_display_names as _wcdb_get_display_names,
-    get_message_count as _wcdb_get_message_count,
-    get_messages as _wcdb_get_messages,
-    get_sessions as _wcdb_get_sessions,
-    open_message_cursor as _wcdb_open_message_cursor,
-)
 from .voice_transcription import (
     VoiceTranscriptionConfig,
     VoiceTranscriptionError,
@@ -965,6 +951,18 @@ def _html_export_runtime_js(native_integrity: Any) -> str:
 
 
 def _html_export_folder_runtime_js(native_integrity: Any) -> str:
+    """Folder 运行时；clean-room 下回退到纯前端共享目录脚本。"""
+
+    try:
+        return _native_folder_runtime(native_integrity)
+    except RuntimeError:
+        fallback = getattr(native_integrity, "folder_runtime_js", None)
+        if callable(fallback):
+            return str(fallback())
+        raise
+
+
+def _native_folder_runtime(native_integrity: Any) -> str:
     """保留 HTML 交互能力，但关闭只适用于不可变 ZIP 的阻断式校验。"""
 
     wrapped = _html_export_runtime_js(native_integrity)
@@ -1369,30 +1367,6 @@ def _minify_html_for_export(text: str) -> str:
         return str(text or "")
 
 
-def _seal_html_export_with_native(
-    *,
-    native_integrity: Any,
-    export_id: str,
-    entries: Iterable[dict[str, Any]],
-    html_assets: dict[str, Any],
-) -> dict[str, Any]:
-    try:
-        result = json.loads(
-            str(
-                native_integrity.seal_export(
-                    str(export_id or ""),
-                    json.dumps(list(entries), ensure_ascii=False, separators=(",", ":")),
-                    json.dumps(dict(html_assets or {}), ensure_ascii=False, separators=(",", ":")),
-                )
-            )
-        )
-    except Exception as e:
-        raise RuntimeError("HTML 导出完整性组件生成校验失败。") from e
-    if not isinstance(result, dict) or not str(result.get("bundle") or "").strip():
-        raise RuntimeError("HTML 导出完整性组件返回结果为空。")
-    return result
-
-
 def _format_ts(ts: int) -> str:
     if not ts:
         return ""
@@ -1662,22 +1636,8 @@ class ChatExportManager:
         source_norm = source_requested
         fallback_reason = ""
         retry_after_seconds = 0
-        if source_requested == "auto" and account_prefers_decrypted_snapshot(account_dir):
+        if os.environ.get("WCE_FREE_BACKEND") == "1" or (source_requested == "auto" and account_prefers_decrypted_snapshot(account_dir)):
             source_norm = "decrypted"
-        elif source_requested in {"auto", "realtime"}:
-            try:
-                WCDB_REALTIME.ensure_connected(account_dir)
-                source_norm = "realtime"
-            except WCDBRealtimeError as e:
-                if not _has_decrypted_export_dbs(account_dir):
-                    raise ValueError(f"Realtime export requires WCDB/direct mode but connection failed: {e}") from e
-                source_norm = "decrypted"
-                fallback_reason = str(e)
-                try:
-                    failure = WCDB_REALTIME.get_recent_failure(account_dir.name)
-                    retry_after_seconds = int(failure.get("retry_after_seconds") or 0)
-                except Exception:
-                    retry_after_seconds = 0
         fallback_meta = build_source_fallback_meta(
             requested_source=source_requested,
             active_source=source_norm,
@@ -1905,7 +1865,7 @@ class ChatExportManager:
             account=Path(account_dir).name,
             options={
                 "scope": "selected",
-                "source": "realtime",
+                "source": "decrypted",
                 "format": export_format,
                 "includeHidden": False,
                 "includeOfficial": False,
@@ -1971,46 +1931,13 @@ class ChatExportManager:
         source_requested = _normalize_chat_source(opts.get("source"), default="auto")
         source_norm = (
             "decrypted"
-            if source_requested == "auto" and account_prefers_decrypted_snapshot(account_dir)
+            if os.environ.get("WCE_FREE_BACKEND") == "1" or (source_requested == "auto" and account_prefers_decrypted_snapshot(account_dir))
             else ("realtime" if source_requested in {"auto", "realtime"} else "decrypted")
         )
-        rt_conn = None
-        if source_norm == "realtime" and not has_prepared_conversations:
-            try:
-                rt_conn = WCDB_REALTIME.ensure_connected(account_dir)
-                _safe_trace(
-                    trace,
-                    "realtime_connected",
-                    sourceRequested=source_requested,
-                    dbStorageDir=str(getattr(rt_conn, "db_storage_dir", "") or ""),
-                )
-            except WCDBRealtimeError as e:
-                raise RuntimeError(f"Realtime export requires WCDB/direct mode but connection failed: {e}") from e
-        self_username = _wcdb_resolve_account_native_wxid(account_dir, rt_conn)
+        self_username = resolve_account_native_wxid(account_dir)
 
-        realtime_pause_reason = f"chat_export:{job.export_id}"
-        realtime_paused = False
-        if source_norm == "decrypted":
-            try:
-                pause_depth = CHAT_REALTIME_AUTOSYNC.pause_account(account_dir.name, reason=realtime_pause_reason)
-                realtime_paused = bool(pause_depth > 0)
-                _safe_trace(
-                    trace,
-                    "realtime_autosync_paused",
-                    account=account_dir.name,
-                    reason=realtime_pause_reason,
-                    depth=int(pause_depth),
-                )
-            except Exception:
-                logger.exception("failed to pause realtime autosync account=%s export_id=%s", account_dir.name, job.export_id)
-                _safe_trace(
-                    trace,
-                    "realtime_autosync_pause_failed",
-                    account=account_dir.name,
-                    reason=realtime_pause_reason,
-                )
-        else:
-            _safe_trace(trace, "realtime_autosync_pause_skipped", source=source_norm)
+        # Clean-room 后端无并发 realtime autosync 线程，导出期间不再暂停/恢复同步。
+        _safe_trace(trace, "autosync_pause_skipped", source=source_norm)
 
         scope: ExportScope = str(opts.get("scope") or "selected")  # type: ignore[assignment]
         export_format_raw = str(opts.get("format") or "json").strip() or "json"
@@ -2091,8 +2018,6 @@ class ChatExportManager:
                 usernames=list(opts.get("usernames") or []),
                 include_hidden=include_hidden,
                 include_official=include_official,
-                source=source_norm,
-                rt_conn=rt_conn,
             )
         _safe_trace(
             trace,
@@ -2180,8 +2105,6 @@ class ChatExportManager:
                             usernames=[],
                             include_hidden=True,
                             include_official=True,
-                            source=source_norm,
-                            rt_conn=rt_conn,
                         )
                     for username in candidates:
                         key = incremental_conversation_key(
@@ -2287,7 +2210,6 @@ class ChatExportManager:
 
         contact_cache: dict[str, str] = {}
         contact_row_cache: dict[str, sqlite3.Row] = {}
-        wcdb_display_cache: dict[str, str] = {}
         prepared_media_usernames: list[str] = []
         if has_prepared_conversations:
             for prepared in prepared_conversations:
@@ -2305,38 +2227,17 @@ class ChatExportManager:
                     media_username = str(message.get("_mediaUsername") or "").strip()
                     if media_username and media_username not in prepared_media_usernames:
                         prepared_media_usernames.append(media_username)
-        if source_norm == "realtime" and target_usernames and rt_conn is not None:
-            try:
-                with rt_conn.lock:
-                    wcdb_display_cache = _wcdb_get_display_names(rt_conn.handle, list(target_usernames))
-            except Exception:
-                wcdb_display_cache = {}
 
         def resolve_display_name(u: str) -> str:
             if not u:
                 return ""
             if u in contact_cache:
                 return contact_cache[u]
-            wd = str(wcdb_display_cache.get(u) or "").strip()
-            if wd and wd != u:
-                contact_cache[u] = wd
-                return wd
             rows = _load_contact_rows(contact_db_path, [u])
             row = rows.get(u)
             if row is not None:
                 contact_row_cache[u] = row
             name = _pick_display_name(row, u)
-            if name == u:
-                try:
-                    if rt_conn is not None:
-                        with rt_conn.lock:
-                            extra = _wcdb_get_display_names(rt_conn.handle, [u])
-                        wd2 = str(extra.get(u) or "").strip()
-                        if wd2 and wd2 != u:
-                            name = wd2
-                            wcdb_display_cache[u] = wd2
-                except Exception:
-                    pass
             contact_cache[u] = name
             return name
 
@@ -2624,22 +2525,6 @@ class ChatExportManager:
                                         except Exception:
                                             continue
                                 last_ts_by_username[username] = last_timestamp
-                        elif source_norm == "realtime" and rt_conn is not None:
-                            try:
-                                with rt_conn.lock:
-                                    raw_sessions_for_index = _wcdb_get_sessions(rt_conn.handle)
-                                for item in _normalize_realtime_session_rows(raw_sessions_for_index):
-                                    u = str(item.get("username") or "").strip()
-                                    if not u or u not in target_usernames:
-                                        continue
-                                    preview = re.sub(r"\s+", " ", str(item.get("summary") or "").strip()).strip()
-                                    if not preview:
-                                        preview = _infer_message_brief_by_local_type(int(item.get("last_msg_type") or 0))
-                                    preview_by_username[u] = preview
-                                    last_ts_by_username[u] = int(item.get("sort_timestamp") or 0)
-                            except Exception:
-                                preview_by_username = {}
-                                last_ts_by_username = {}
                         else:
                             try:
                                 preview_by_username = _load_latest_message_previews(account_dir, target_usernames)
@@ -2647,7 +2532,7 @@ class ChatExportManager:
                                 preview_by_username = {}
 
                         session_db_path = Path(account_dir) / "session.db"
-                        if source_norm != "realtime" and session_db_path.exists():
+                        if session_db_path.exists():
                             sconn = sqlite3.connect(str(session_db_path))
                             sconn.row_factory = sqlite3.Row
                             try:
@@ -2812,8 +2697,6 @@ class ChatExportManager:
                                 start_time=estimate_start_time,
                                 end_time=et,
                                 local_types=estimate_local_types,
-                                source=source_norm,
-                                rt_conn=rt_conn,
                             )
                         except Exception:
                             estimated_total = 0
@@ -2925,8 +2808,6 @@ class ChatExportManager:
                                     conv_username=conv_username,
                                     start_time=st,
                                     end_time=et,
-                                    source=source_norm,
-                                    rt_conn=rt_conn,
                                     old_state=incremental_old,
                                     want_types=want_types,
                                     is_group=conv_is_group,
@@ -2949,8 +2830,6 @@ class ChatExportManager:
                                     conv_username=conv_username,
                                     start_time=st,
                                     end_time=et,
-                                    source=source_norm,
-                                    rt_conn=rt_conn,
                                     old_state=incremental_old,
                                     want_types=want_types,
                                     is_group=conv_is_group,
@@ -3158,8 +3037,6 @@ class ChatExportManager:
                             end_time=et,
                             want_types=want_types,
                             local_types=local_types,
-                            source=source_norm,
-                            rt_conn=rt_conn,
                             resource_conn=resource_conn,
                             resource_chat_id=chat_id,
                             head_image_conn=head_image_conn,
@@ -3190,8 +3067,6 @@ class ChatExportManager:
                             end_time=et,
                             want_types=want_types,
                             local_types=local_types,
-                            source=source_norm,
-                            rt_conn=rt_conn,
                             resource_conn=resource_conn,
                             resource_chat_id=chat_id,
                             head_image_conn=head_image_conn,
@@ -3225,8 +3100,6 @@ class ChatExportManager:
                             end_time=et,
                             want_types=want_types,
                             local_types=local_types,
-                            source=source_norm,
-                            rt_conn=rt_conn,
                             resource_conn=resource_conn,
                             resource_chat_id=chat_id,
                             head_image_conn=head_image_conn,
@@ -3273,8 +3146,6 @@ class ChatExportManager:
                             end_time=et,
                             want_types=want_types,
                             local_types=local_types,
-                            source=source_norm,
-                            rt_conn=rt_conn,
                             resource_conn=resource_conn,
                             resource_chat_id=chat_id,
                             head_image_conn=head_image_conn,
@@ -3702,24 +3573,6 @@ class ChatExportManager:
                     job.staged_files = {}
             raise
         finally:
-            if realtime_paused:
-                try:
-                    resume_depth = CHAT_REALTIME_AUTOSYNC.resume_account(account_dir.name, reason=realtime_pause_reason)
-                    _safe_trace(
-                        trace,
-                        "realtime_autosync_resumed",
-                        account=account_dir.name,
-                        reason=realtime_pause_reason,
-                        depth=int(resume_depth),
-                    )
-                except Exception:
-                    logger.exception("failed to resume realtime autosync account=%s export_id=%s", account_dir.name, job.export_id)
-                    _safe_trace(
-                        trace,
-                        "realtime_autosync_resume_failed",
-                        account=account_dir.name,
-                        reason=realtime_pause_reason,
-                    )
             try:
                 if resource_conn is not None:
                     resource_conn.close()
@@ -3739,48 +3592,14 @@ def _resolve_export_targets(
     usernames: list[str],
     include_hidden: bool,
     include_official: bool,
-    source: str = "decrypted",
-    rt_conn: Any | None = None,
 ) -> list[str]:
     if scope == "selected":
         uniq = list(dict.fromkeys([str(u or "").strip() for u in usernames if str(u or "").strip()]))
         return uniq
 
-    if source == "realtime":
-        if rt_conn is None:
-            rt_conn = WCDB_REALTIME.ensure_connected(account_dir)
-        self_aliases = {account_dir.name, _wcdb_resolve_account_native_wxid(account_dir, rt_conn)}
-        with rt_conn.lock:
-            raw_sessions = _wcdb_get_sessions(rt_conn.handle)
-        rows = _normalize_realtime_session_rows(raw_sessions)
-
-        def should_include_rt(item: dict[str, Any]) -> bool:
-            u = str(item.get("username") or "").strip()
-            if not u or u in self_aliases:
-                return False
-            if not include_hidden and int(item.get("is_hidden") or 0) == 1:
-                return False
-            if not _should_keep_session(u, include_official=include_official):
-                return False
-            if scope == "groups" and (not u.endswith("@chatroom")):
-                return False
-            if scope == "singles" and u.endswith("@chatroom"):
-                return False
-            return True
-
-        out: list[str] = []
-        seen: set[str] = set()
-        for item in rows:
-            u = str(item.get("username") or "").strip()
-            if u in seen or (not should_include_rt(item)):
-                continue
-            seen.add(u)
-            out.append(u)
-        return out
-
     session_rows, session_hidden_by_username = _load_export_session_targets(account_dir)
     contact_usernames = _load_export_contact_usernames(account_dir)
-    self_aliases = {account_dir.name, _wcdb_resolve_account_native_wxid(account_dir)}
+    self_aliases = {account_dir.name, resolve_account_native_wxid(account_dir)}
     discovered_message_targets = _load_message_backed_export_targets(
         account_dir=account_dir,
         seed_usernames=contact_usernames,
@@ -3832,31 +3651,6 @@ def _to_int(value: Any) -> int:
         return int(value or 0)
     except Exception:
         return 0
-
-
-def _normalize_realtime_session_rows(raw_sessions: Any) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    for item in raw_sessions or []:
-        if not isinstance(item, dict):
-            continue
-        username = str(_pick_case_insensitive_value(item, "username", "user_name", "UserName") or "").strip()
-        if not username:
-            continue
-        out.append(
-            {
-                "username": username,
-                "is_hidden": _to_int(_pick_case_insensitive_value(item, "is_hidden", "isHidden")),
-                "sort_timestamp": _to_int(
-                    _pick_case_insensitive_value(item, "sort_timestamp", "sortTimestamp", "last_timestamp", "lastTimestamp")
-                ),
-                "summary": str(_pick_case_insensitive_value(item, "summary", "Summary") or ""),
-                "draft": str(_pick_case_insensitive_value(item, "draft", "Draft") or ""),
-                "last_msg_type": _to_int(_pick_case_insensitive_value(item, "last_msg_type", "lastMsgType")),
-                "last_msg_sub_type": _to_int(_pick_case_insensitive_value(item, "last_msg_sub_type", "lastMsgSubType")),
-            }
-        )
-    out.sort(key=lambda r: int(r.get("sort_timestamp") or 0), reverse=True)
-    return out
 
 
 def _load_export_session_targets(account_dir: Path) -> tuple[list[tuple[str, int]], dict[str, int]]:
@@ -4002,7 +3796,7 @@ def _message_table_latest_timestamp(conn: sqlite3.Connection, table_name: str) -
 
 def _load_message_backed_export_targets(*, account_dir: Path, seed_usernames: set[str]) -> dict[str, int]:
     out: dict[str, int] = {}
-    self_aliases = {account_dir.name, _wcdb_resolve_account_native_wxid(account_dir)}
+    self_aliases = {account_dir.name, resolve_account_native_wxid(account_dir)}
     for db_path in _iter_message_db_paths(account_dir):
         conn: Optional[sqlite3.Connection] = None
         try:
@@ -4044,7 +3838,6 @@ def build_chat_export_targets_preview(
     *,
     account_dir: Path,
     source: str = "auto",
-    rt_conn: Any | None = None,
     include_hidden: bool = True,
     include_official: bool = False,
     base_url: str = "",
@@ -4053,24 +3846,8 @@ def build_chat_export_targets_preview(
     source_norm = source_requested
     fallback_reason = ""
     retry_after_seconds = 0
-    if source_requested == "auto" and account_prefers_decrypted_snapshot(account_dir):
+    if os.environ.get("WCE_FREE_BACKEND") == "1" or (source_requested == "auto" and account_prefers_decrypted_snapshot(account_dir)):
         source_norm = "decrypted"
-    elif source_requested in {"auto", "realtime"}:
-        source_norm = "realtime"
-        if rt_conn is None:
-            try:
-                rt_conn = WCDB_REALTIME.ensure_connected(account_dir)
-            except WCDBRealtimeError as e:
-                if not _has_decrypted_export_dbs(account_dir):
-                    raise ValueError(f"Realtime export targets require WCDB/direct mode but connection failed: {e}") from e
-                source_norm = "decrypted"
-                fallback_reason = str(e)
-                try:
-                    failure = WCDB_REALTIME.get_recent_failure(account_dir.name)
-                    retry_after_seconds = int(failure.get("retry_after_seconds") or 0)
-                except Exception:
-                    retry_after_seconds = 0
-                rt_conn = None
 
     targets = _resolve_export_targets(
         account_dir=account_dir,
@@ -4078,38 +3855,17 @@ def build_chat_export_targets_preview(
         usernames=[],
         include_hidden=bool(include_hidden),
         include_official=bool(include_official),
-        source=source_norm,
-        rt_conn=rt_conn,
     )
     session_hidden_by_username: dict[str, int] = {}
-    if source_norm == "realtime" and rt_conn is not None:
-        with rt_conn.lock:
-            session_raw = _wcdb_get_sessions(rt_conn.handle)
-        session_rows_norm = _normalize_realtime_session_rows(session_raw)
-        session_usernames = {str(r.get("username") or "").strip() for r in session_rows_norm if str(r.get("username") or "").strip()}
-        session_hidden_by_username = {
-            str(r.get("username") or "").strip(): int(r.get("is_hidden") or 0)
-            for r in session_rows_norm
-            if str(r.get("username") or "").strip()
-        }
-        try:
-            with rt_conn.lock:
-                wcdb_names = _wcdb_get_display_names(rt_conn.handle, targets)
-        except Exception:
-            wcdb_names = {}
-    else:
-        session_rows, session_hidden_by_username = _load_export_session_targets(account_dir)
-        session_usernames = {u for u, _sort_ts in session_rows}
-        wcdb_names = {}
+    session_rows, session_hidden_by_username = _load_export_session_targets(account_dir)
+    session_usernames = {u for u, _sort_ts in session_rows}
     contact_rows = _load_contact_rows(account_dir / "contact.db", targets)
     base = str(base_url or "").rstrip("/")
 
     conversations: list[dict[str, Any]] = []
     for u in targets:
         row = contact_rows.get(u)
-        display_name = str(wcdb_names.get(u) or "").strip()
-        if not display_name:
-            display_name = _pick_display_name(row, u) if row is not None else u
+        display_name = _pick_display_name(row, u) if row is not None else u
         avatar_path = _build_avatar_url(account_dir.name, u)
         conversations.append(
             {
@@ -4181,7 +3937,7 @@ def _conversation_dir_name(
     return f"{idx:04d}_{base}_{user_part}_{h}"
 
 
-def _normalize_realtime_message_item_for_export(
+def _normalize_export_message_item(
     item: dict[str, Any],
     *,
     account_dir: Path,
@@ -4190,7 +3946,7 @@ def _normalize_realtime_message_item_for_export(
 ) -> _Row:
     resolved_self_username = str(
         self_username
-        or _wcdb_resolve_account_native_wxid(account_dir)
+        or resolve_account_native_wxid(account_dir)
         or resolve_account_self_username(account_dir)
         or account_dir.name
         or ""
@@ -4235,7 +3991,7 @@ def _normalize_realtime_message_item_for_export(
     if not table_name:
         table_name = f"msg_{hashlib.md5(str(conv_username or '').strip().encode('utf-8')).hexdigest()}"
     db_path = str(_pick_case_insensitive_value(item, "_db_path", "db_path", "dbPath") or "").strip()
-    db_stem = Path(db_path).stem if db_path else f"realtime_{account_dir.name}"
+    db_stem = Path(db_path).stem if db_path else f"snapshot_{account_dir.name}"
     return _Row(
         db_stem=db_stem,
         table_name=table_name,
@@ -4252,68 +4008,6 @@ def _normalize_realtime_message_item_for_export(
     )
 
 
-def _iter_realtime_rows_for_conversation(
-    *,
-    rt_conn: Any,
-    account_dir: Path,
-    conv_username: str,
-    start_time: Optional[int],
-    end_time: Optional[int],
-    local_types: Optional[set[int]] = None,
-    checkpoint: Optional[Callable[[], None]] = None,
-) -> Iterable[_Row]:
-    db_storage_dir = _resolve_account_db_storage_dir(account_dir)
-    logger.info(
-        "[chat-export] realtime message stream started account=%s conversation=%s page_size=%s",
-        account_dir.name,
-        conv_username,
-        1000,
-    )
-    source_rows = iter_realtime_message_rows(
-        rt_conn=rt_conn,
-        account_dir=account_dir,
-        username=conv_username,
-        db_storage_dir=db_storage_dir,
-        exec_query=_wcdb_exec_query,
-        open_cursor=_wcdb_open_message_cursor,
-        fetch_batch=_wcdb_fetch_message_batch,
-        close_cursor=_wcdb_close_message_cursor,
-        get_messages=_wcdb_get_messages,
-        normalize_item=lambda item: dict(item),
-        start_time=start_time,
-        end_time=end_time,
-        local_types=local_types,
-        page_size=1000,
-        checkpoint=checkpoint,
-    )
-    yielded = 0
-    self_username = _wcdb_resolve_account_native_wxid(account_dir, rt_conn)
-    try:
-        for item in source_rows:
-            if not isinstance(item, dict):
-                continue
-            row = _normalize_realtime_message_item_for_export(
-                item,
-                account_dir=account_dir,
-                conv_username=conv_username,
-                self_username=self_username,
-            )
-            if row.local_id <= 0:
-                continue
-            yielded += 1
-            yield row
-    finally:
-        # 消费者暂停或提前结束时，立即释放底层原生消息游标。
-        if hasattr(source_rows, 'close'):
-            source_rows.close()
-    logger.info(
-        "[chat-export] realtime message stream completed account=%s conversation=%s rows=%s",
-        account_dir.name,
-        conv_username,
-        yielded,
-    )
-
-
 def _estimate_conversation_message_count(
     *,
     account_dir: Path,
@@ -4321,39 +4015,7 @@ def _estimate_conversation_message_count(
     start_time: Optional[int],
     end_time: Optional[int],
     local_types: Optional[set[int]] = None,
-    source: str = "decrypted",
-    rt_conn: Any | None = None,
 ) -> int:
-    if source == "realtime":
-        if rt_conn is None:
-            rt_conn = WCDB_REALTIME.ensure_connected(account_dir)
-        direct_count = count_realtime_message_rows_via_exec(
-            rt_conn=rt_conn,
-            account_dir=account_dir,
-            username=conv_username,
-            db_storage_dir=_resolve_account_db_storage_dir(account_dir),
-            exec_query=_wcdb_exec_query,
-            start_time=start_time,
-            end_time=end_time,
-            local_types=local_types,
-        )
-        if direct_count is not None:
-            return int(direct_count)
-        if start_time is None and end_time is None and not local_types:
-            with rt_conn.lock:
-                return int(_wcdb_get_message_count(rt_conn.handle, conv_username) or 0)
-        return sum(
-            1
-            for _ in _iter_realtime_rows_for_conversation(
-                rt_conn=rt_conn,
-                account_dir=account_dir,
-                conv_username=conv_username,
-                start_time=start_time,
-                end_time=end_time,
-                local_types=local_types,
-            )
-        )
-
     total = 0
     for db_path in _iter_message_db_paths(account_dir):
         conn = sqlite3.connect(str(db_path))
@@ -4408,23 +4070,8 @@ def _iter_rows_for_conversation(
     start_time: Optional[int],
     end_time: Optional[int],
     local_types: Optional[set[int]] = None,
-    source: str = "decrypted",
-    rt_conn: Any | None = None,
     checkpoint: Optional[Callable[[], None]] = None,
 ) -> Iterable[_Row]:
-    if source == "realtime":
-        if rt_conn is None:
-            rt_conn = WCDB_REALTIME.ensure_connected(account_dir)
-        return _iter_realtime_rows_for_conversation(
-            rt_conn=rt_conn,
-            account_dir=account_dir,
-            conv_username=conv_username,
-            start_time=start_time,
-            end_time=end_time,
-            local_types=local_types,
-            checkpoint=checkpoint,
-        )
-
     db_paths = _iter_message_db_paths(account_dir)
     if not db_paths:
         return []
@@ -4448,7 +4095,7 @@ def _iter_rows_for_conversation(
                 account_dir,
             )
             if my_rowid is None:
-                native_self_username = _wcdb_resolve_account_native_wxid(account_dir)
+                native_self_username = resolve_account_native_wxid(account_dir)
                 if native_self_username:
                     native_rowid, native_match = resolve_account_self_rowid(
                         conn,
@@ -4632,8 +4279,6 @@ def _probe_incremental_append(
     conv_username: str,
     start_time: Optional[int],
     end_time: Optional[int],
-    source: str,
-    rt_conn: Any | None,
     old_state: dict[str, Any],
     want_types: Optional[set[str]] = None,
     is_group: bool = False,
@@ -4657,8 +4302,6 @@ def _probe_incremental_append(
         start_time=lower_bound,
         end_time=end_time,
         local_types=None,
-        source=source,
-        rt_conn=rt_conn,
         checkpoint=checkpoint,
     )
     for row in rows:
@@ -4706,8 +4349,6 @@ def _probe_incremental_conversation(
     conv_username: str,
     start_time: Optional[int],
     end_time: Optional[int],
-    source: str,
-    rt_conn: Any | None,
     old_state: dict[str, Any],
     want_types: Optional[set[str]] = None,
     is_group: bool = False,
@@ -4731,8 +4372,6 @@ def _probe_incremental_conversation(
         start_time=start_time,
         end_time=end_time,
         local_types=None,
-        source=source,
-        rt_conn=rt_conn,
         checkpoint=checkpoint,
     )
     for row in rows:
@@ -4982,7 +4621,7 @@ def _parse_message_for_export(
                     pass
                 image_md5_candidates.insert(0, md5_hit)
 
-        # Realtime/WCDB exports and newer decrypted tables may carry the real local media basename
+        # Realtime exports and newer decrypted tables may carry the real local media basename
         # in packed_info_data. Chat rendering already uses this field; keep HTML export aligned so
         # clipboard/pasted images with sparse XML still materialize offline instead of falling back to [图片].
         packed_md5 = _extract_md5_from_packed_info(getattr(row, "packed_info_data", None))
@@ -5254,8 +4893,6 @@ def _write_conversation_json(
     end_time: Optional[int],
     want_types: Optional[set[str]],
     local_types: Optional[set[int]],
-    source: str = "decrypted",
-    rt_conn: Any | None = None,
     resource_conn: Optional[sqlite3.Connection],
     resource_chat_id: Optional[int],
     head_image_conn: Optional[sqlite3.Connection],
@@ -5380,11 +5017,9 @@ def _write_conversation_json(
                 start_time=start_time,
                 end_time=end_time,
                 local_types=local_types,
-                source=source,
-                rt_conn=rt_conn,
                 checkpoint=lambda: _raise_if_job_cancelled(
                     job,
-                    "json.realtime_fetch",
+                    "json.decrypted_fetch",
                     trace,
                     conversation=conv_username,
                 ),
@@ -5635,8 +5270,6 @@ def _write_conversation_txt(
     end_time: Optional[int],
     want_types: Optional[set[str]],
     local_types: Optional[set[int]],
-    source: str = "decrypted",
-    rt_conn: Any | None = None,
     resource_conn: Optional[sqlite3.Connection],
     resource_chat_id: Optional[int],
     head_image_conn: Optional[sqlite3.Connection],
@@ -5744,11 +5377,9 @@ def _write_conversation_txt(
                 start_time=start_time,
                 end_time=end_time,
                 local_types=local_types,
-                source=source,
-                rt_conn=rt_conn,
                 checkpoint=lambda: _raise_if_job_cancelled(
                     job,
-                    "txt.realtime_fetch",
+                    "txt.decrypted_fetch",
                     trace,
                     conversation=conv_username,
                 ),
@@ -5912,15 +5543,26 @@ def _html_incremental_snapshot_text(text: str) -> Optional[dict[str, Any]]:
     if marker_at < 0:
         return None
     content_start = marker_at + len(marker)
+
     page_pattern = re.compile(
         r'<script type="application/json" id="wcePageMeta">(.*?)</script>',
         flags=re.DOTALL,
     )
     page_match = page_pattern.search(text, content_start)
+
+    media_pattern = re.compile(
+        r'<script type="application/json" id="wceMediaIndex">(.*?)</script>',
+        flags=re.DOTALL,
+    )
+    media_match = media_pattern.search(text, content_start)
+
     brand_at = text.find('<div id="wceBrandAttribution"', content_start)
-    boundary = page_match.start() if page_match is not None else brand_at
+    boundary = page_match.start() if page_match is not None else (
+        media_match.start() if media_match is not None else brand_at
+    )
     if boundary < 0:
-        return None
+        boundary = len(text)
+
     close_marker = "\n          </div>\n        </div>\n"
     content_end = text.rfind(close_marker, content_start, boundary)
     if content_end < content_start:
@@ -5938,11 +5580,6 @@ def _html_incremental_snapshot_text(text: str) -> Optional[dict[str, Any]]:
         except Exception:
             return None
 
-    media_pattern = re.compile(
-        r'<script type="application/json" id="wceMediaIndex">(.*?)</script>',
-        flags=re.DOTALL,
-    )
-    media_match = media_pattern.search(text, boundary)
     media_index: dict[str, Any] = {}
     if media_match is not None:
         try:
@@ -6001,8 +5638,6 @@ def _write_conversation_html(
     end_time: Optional[int],
     want_types: Optional[set[str]],
     local_types: Optional[set[int]],
-    source: str = "decrypted",
-    rt_conn: Any | None = None,
     resource_conn: Optional[sqlite3.Connection],
     resource_chat_id: Optional[int],
     head_image_conn: Optional[sqlite3.Connection],
@@ -6767,11 +6402,9 @@ def _write_conversation_html(
                 start_time=start_time,
                 end_time=end_time,
                 local_types=local_types,
-                source=source,
-                rt_conn=rt_conn,
                 checkpoint=lambda: _raise_if_job_cancelled(
                     job,
-                    "html.realtime_fetch",
+                    "html.decrypted_fetch",
                     trace,
                     conversation=conv_username,
                 ),
@@ -8600,34 +8233,6 @@ def _materialize_voice(
         finally:
             if conn is not None:
                 conn.close()
-
-    if not data:
-        try:
-            realtime = WCDB_REALTIME.ensure_connected(Path(account_dir))
-            media_dir = Path(realtime.db_storage_dir) / "message"
-            sql = (
-                "SELECT voice_data FROM VoiceInfo "
-                f"WHERE svr_id = {int(server_id)} ORDER BY create_time DESC LIMIT 1"
-            )
-            for realtime_db_path in sorted(media_dir.glob("media_*.db")):
-                if not realtime_db_path.is_file():
-                    continue
-                try:
-                    with realtime.lock:
-                        rows = _wcdb_exec_query(
-                            realtime.handle,
-                            kind="message",
-                            path=str(realtime_db_path),
-                            sql=sql,
-                        )
-                except Exception:
-                    rows = []
-                if rows:
-                    data = coerce_blob(rows[0].get("voice_data"))
-                if data:
-                    break
-        except Exception:
-            data = b""
 
     if not data:
         return "", False

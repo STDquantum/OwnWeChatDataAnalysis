@@ -313,52 +313,5 @@ class TestContactsKeywordPinyin(unittest.TestCase):
                 ["wxid_q01", "wxid_q02", *_RANKED_PINYIN_LI, "wxid_n01", "wxid_n02", "wxid_n03"],
             )
 
-    def test_realtime_literal_matches_are_listed_before_pinyin_only_matches(self):
-        from wechat_decrypt_tool.routers import chat_contacts
-
-        class DummyLock:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc, tb):
-                return False
-
-        contact_rows = [
-            {"username": username, "remark": remark, "nick_name": nick_name, "local_type": 1, "flag": 0}
-            for username, remark, nick_name, _ in _RANKED_ROWS
-        ]
-        sessions = [{"username": row[0], "sort_timestamp": row[3]} for row in _RANKED_ROWS]
-
-        def search(keyword):
-            with (
-                patch.object(
-                    chat_contacts.WCDB_REALTIME,
-                    "ensure_connected",
-                    return_value=SimpleNamespace(handle=1, lock=DummyLock()),
-                ),
-                patch.object(chat_contacts, "_wcdb_get_sessions", return_value=sessions),
-                patch.object(chat_contacts, "_query_realtime_contact_rows", return_value=contact_rows),
-                patch.object(chat_contacts, "_query_realtime_official_account_type_map", return_value={}),
-                patch.object(chat_contacts, "_query_realtime_enterprise_group_usernames", return_value=set()),
-                patch.object(chat_contacts, "_wcdb_get_display_names", return_value={}),
-                patch.object(chat_contacts, "_wcdb_get_avatar_urls", return_value={}),
-            ):
-                contacts = chat_contacts._collect_contacts_for_account_realtime(
-                    account_dir=Path("account"),
-                    base_url="http://test",
-                    keyword=keyword,
-                    include_friends=True,
-                    include_groups=True,
-                    include_officials=True,
-                )
-            return [item["username"] for item in contacts]
-
-        self.assertEqual(search("li"), ["wxid_n01", *_RANKED_PINYIN_LI])
-        self.assertEqual(search("hr"), ["wxid_n02", "wxid_q01", "wxid_q02"])
-        self.assertEqual(
-            search(None),
-            ["wxid_q01", "wxid_q02", *_RANKED_PINYIN_LI, "wxid_n01", "wxid_n02", "wxid_n03"],
-        )
-
 if __name__ == "__main__":
     unittest.main()

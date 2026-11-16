@@ -3,6 +3,7 @@
 import tempfile
 import json
 import os
+import sys
 import threading
 import unittest
 from pathlib import Path
@@ -94,6 +95,7 @@ class TestRestoreIdentity(unittest.TestCase):
         self.assertEqual(exchange.call_count, 1)
         self.assertTrue(self.staged.exists())
 
+    @unittest.skipUnless(sys.platform == "darwin", "fcntl 文件锁仅 macOS/Unix 可用")
     def test_installation_lock_excludes_other_debug_roots(self):
         first = self.root / "one"
         second = self.root / "two"
@@ -106,6 +108,7 @@ class TestRestoreIdentity(unittest.TestCase):
         inplace._acquire_installation_lock(self.app, second)
         inplace._release_installation_lock(self.app, second)
 
+    @unittest.skipUnless(sys.platform == "darwin", "fcntl 文件锁仅 macOS/Unix 可用")
     def test_lock_needs_no_write_to_installation_directory(self):
         applications = self.root / "Applications"
         applications.mkdir()
@@ -154,6 +157,7 @@ class TestRestoreIdentity(unittest.TestCase):
         prepared = patch.object(inplace, "ensure_wechat_in_place_debuggable", side_effect=ensure).start()
         return debug_root, backup_root, state, prepared
 
+    @unittest.skipUnless(sys.platform == "darwin", "fcntl 文件锁仅 macOS/Unix 可用")
     def test_user_downgrade_before_new_transaction_supersedes_old_state_without_overwrite(self):
         debug_root, backup_root, _, prepared = self.prepare_fixture({})
         result = inplace.prepare_in_place_capture(self.app, backup_root=backup_root, debug_root=debug_root)
@@ -170,6 +174,7 @@ class TestRestoreIdentity(unittest.TestCase):
         self.assertTrue(Path(archived["preserved_staging_path"]).is_dir())
         prepared.assert_called_once()
 
+    @unittest.skipUnless(sys.platform == "darwin", "fcntl 文件锁仅 macOS/Unix 可用")
     def test_active_official_change_stops_then_next_explicit_retry_can_supersede(self):
         debug_root, backup_root, state, prepared = self.prepare_fixture({})
         lease = inplace._acquire_installation_lock(self.app, debug_root)
@@ -185,6 +190,7 @@ class TestRestoreIdentity(unittest.TestCase):
         self.assertTrue(result["previous_transaction_superseded"])
         prepared.assert_called_once()
 
+    @unittest.skipUnless(sys.platform == "darwin", "fcntl 文件锁仅 macOS/Unix 可用")
     def test_legacy_unknown_debug_is_preserved_not_restored(self):
         debug_root, backup_root, _, prepared = self.prepare_fixture({})
         patch.object(inplace, "inspect_wechat_signature", return_value=DEBUG).start()

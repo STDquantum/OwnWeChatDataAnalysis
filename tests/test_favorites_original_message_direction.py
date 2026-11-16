@@ -1,5 +1,6 @@
+import hashlib
+import sqlite3
 import sys
-import threading
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,91 +15,75 @@ sys.path.insert(0, str(ROOT / "src"))
 from wechat_decrypt_tool.routers import favorites as favorites_router
 
 
-def _msg_row(server_id: int, real_sender_id: int, **extra) -> dict:
-    row = {
+SELF = "wxid_me"
+PEER = "friend_user"
+
+
+def _msg_row(server_id: int, real_sender_id: int) -> dict:
+    return {
         "local_id": server_id,
         "server_id": server_id,
         "local_type": 1,
         "sort_seq": server_id,
         "real_sender_id": real_sender_id,
         "create_time": 1700000000,
-        "status": 2,
-        "upload_status": 0,
-        "download_status": 0,
-        "server_seq": 0,
-        "origin_source": 0,
-        "source": "",
         "message_content": "hello",
         "compress_content": None,
-        "packed_info_data": None,
     }
-    row.update(extra)
-    return row
 
 
 class TestFavoritesOriginalMessageDirection(unittest.TestCase):
     """Regression for issue #86: exported favorite records had isSent always false."""
 
-    def _attach(self, *, items, select_handler):
-        executed: list[str] = []
-        with TemporaryDirectory() as td:
-            account_dir = Path(td) / "wxid_me_ab12"
-            storage_dir = account_dir / "db_storage"
-            message_dir = storage_dir / "message"
-            message_dir.mkdir(parents=True)
-            (message_dir / "message_0.db").write_bytes(b"")
-
-            realtime = SimpleNamespace(
-                lock=threading.Lock(),
-                handle=object(),
-                db_storage_dir=str(storage_dir),
-                native_wxid="wxid_me_ab12",
+    def _build_message_db(self, account_dir: Path, *, with_name2id: bool, rows: list[dict]) -> str:
+        table = f"msg_{hashlib.md5(PEER.encode('utf-8')).hexdigest()}"
+        db_path = account_dir / "message_0.db"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute(
+            f"CREATE TABLE {table} ("
+            "local_id INTEGER, server_id INTEGER, local_type INTEGER, sort_seq INTEGER, "
+            "real_sender_id INTEGER, create_time INTEGER, message_content TEXT, compress_content BLOB)"
+        )
+        if with_name2id:
+            conn.execute("CREATE TABLE Name2Id (user_name TEXT)")
+            conn.execute("INSERT INTO Name2Id(rowid, user_name) VALUES (?, ?)", (5, SELF))
+            conn.execute("INSERT INTO Name2Id(rowid, user_name) VALUES (?, ?)", (7, PEER))
+        for row in rows:
+            conn.execute(
+                f"INSERT INTO {table} "
+                "(local_id, server_id, local_type, sort_seq, real_sender_id, create_time, message_content, compress_content) "
+                "VALUES (:local_id, :server_id, :local_type, :sort_seq, :real_sender_id, :create_time, :message_content, :compress_content)",
+                row,
             )
+        conn.commit()
+        conn.close()
+        return table
 
-            def fake_exec_query(handle, *, kind, path, sql):
-                executed.append(sql)
-                if "sqlite_master" in sql:
-                    return [{"name": "MsgTable"}]
-                return select_handler(sql)
-
+    def _attach(self, *, items, with_name2id: bool, rows: list[dict]) -> None:
+        with TemporaryDirectory() as td:
+            account_dir = Path(td) / SELF
+            account_dir.mkdir(parents=True)
+            self._build_message_db(account_dir, with_name2id=with_name2id, rows=rows)
             ctx = SimpleNamespace(account_dir=account_dir)
-            with (
-                patch.object(
-                    favorites_router,
-                    "WCDB_REALTIME",
-                    SimpleNamespace(ensure_connected=lambda account_dir: realtime),
-                ),
-                patch.object(favorites_router, "_wcdb_exec_query", fake_exec_query),
-                patch.object(
-                    favorites_router,
-                    "_resolve_msg_table_name_by_map",
-                    lambda table_map, conversation: "MsgTable",
-                ),
-                patch.object(favorites_router, "_postprocess_full_messages", lambda **kwargs: None),
+            with patch.object(
+                favorites_router,
+                "_postprocess_full_messages",
+                lambda **kwargs: None,
             ):
                 favorites_router._attach_original_messages(
                     ctx=ctx,
                     items=items,
                     base_url="http://127.0.0.1:10392",
                 )
-        return executed
 
     def test_sent_and_received_directions_survive_export(self):
         items = [
-            {"conversationUsername": "friend_user", "sourceId": 101},
-            {"conversationUsername": "friend_user", "sourceId": 102},
+            {"conversationUsername": PEER, "sourceId": 101},
+            {"conversationUsername": PEER, "sourceId": 102},
         ]
+        rows = [_msg_row(101, 5), _msg_row(102, 7)]
 
-        def select_handler(sql):
-            self.assertIn("LEFT JOIN Name2Id", sql)
-            self.assertIn("__my_rowid", sql)
-            self.assertIn("'wxid_me_ab12'", sql)
-            return [
-                _msg_row(101, 5, sender_username="wxid_me_ab12", __my_rowid=5),
-                _msg_row(102, 7, sender_username="friend_user", __my_rowid=5),
-            ]
-
-        self._attach(items=items, select_handler=select_handler)
+        self._attach(items=items, with_name2id=True, rows=rows)
 
         mine = items[0].get("originalMessage")
         theirs = items[1].get("originalMessage")
@@ -106,26 +91,21 @@ class TestFavoritesOriginalMessageDirection(unittest.TestCase):
         self.assertIsNotNone(theirs)
         self.assertTrue(mine["isSent"])
         self.assertFalse(theirs["isSent"])
-        self.assertEqual(mine["senderUsername"], "wxid_me_ab12")
-        self.assertEqual(theirs["senderUsername"], "friend_user")
+        self.assertEqual(mine["senderUsername"], SELF)
+        self.assertEqual(theirs["senderUsername"], PEER)
 
     def test_join_failure_falls_back_to_plain_select(self):
-        items = [{"conversationUsername": "friend_user", "sourceId": 101}]
+        items = [{"conversationUsername": PEER, "sourceId": 101}]
+        rows = [_msg_row(101, 5)]
 
-        def select_handler(sql):
-            if "LEFT JOIN Name2Id" in sql:
-                raise RuntimeError("no such table: Name2Id")
-            return [_msg_row(101, 5)]
-
-        executed = self._attach(items=items, select_handler=select_handler)
+        # No Name2Id table: the joined query fails and the loader degrades to a plain
+        # select. Without the self rowid the direction stays unknown/false, but the row
+        # must still be attached.
+        self._attach(items=items, with_name2id=False, rows=rows)
 
         message = items[0].get("originalMessage")
         self.assertIsNotNone(message)
-        # Degraded but attached: without Name2Id the direction stays unknown/false.
         self.assertFalse(message["isSent"])
-        selects = [sql for sql in executed if "sqlite_master" not in sql]
-        self.assertEqual(len(selects), 2)
-        self.assertIn("SELECT * FROM", selects[1])
 
 
 if __name__ == "__main__":

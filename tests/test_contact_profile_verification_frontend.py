@@ -12,7 +12,7 @@ class TestContactProfileVerificationFrontend(unittest.TestCase):
         api = (ROOT / "frontend" / "composables" / "useApi.js").read_text(encoding="utf-8")
 
         self.assertIn("api.listFriendVerifications", source)
-        self.assertIn("source: 'realtime'", source)
+        self.assertNotIn("source: 'realtime'", source)
         self.assertIn("String(item?.userName || '').trim() === username", source)
         self.assertIn("const contactVerificationCache = new Map()", source)
         self.assertIn("const contactVerificationInflight = new Map()", source)

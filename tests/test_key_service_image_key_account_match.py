@@ -197,16 +197,16 @@ class TestKeyServiceImageKeyAccountMatch(unittest.TestCase):
                 wechat_install_path="D:/WeChat",
                 db_storage_path="D:/xwechat_files/wxid/db_storage",
                 key_mode="hook",
+                manual_hook_confirmed=True,
             )
 
         fetcher.fetch_db_key.assert_called_once_with(wechat_install_path="D:/WeChat")
         self.assertEqual(result["db_key"], "c" * 64)
         self.assertEqual(result["method"], "hook")
 
-    def test_get_db_key_workflow_falls_back_to_hook_when_v4_fails(self) -> None:
-        fetcher = mock.Mock()
-        fetcher.fetch_db_key.return_value = {"db_key": "b" * 64}
-
+    def test_get_db_key_workflow_auto_v4_fails_without_touching_hook(self) -> None:
+        # 安全策略：auto 模式只走内存扫描，失败后不会自动回退到侵入式 Hook；
+        # Hook 只能经独立的手动确认端点（manual_hook_confirmed=True）触发。
         with mock.patch.object(
             key_service,
             "_get_db_key_with_v4",
@@ -214,18 +214,13 @@ class TestKeyServiceImageKeyAccountMatch(unittest.TestCase):
         ), mock.patch.object(
             key_service,
             "WeChatKeyFetcher",
-            return_value=fetcher,
+            side_effect=AssertionError("hook must not be instantiated in auto mode"),
         ):
-            result = key_service.get_db_key_workflow(
-                wechat_install_path="D:/WeChat",
-                db_storage_path="D:/xwechat_files/wxid/db_storage",
-            )
-
-        fetcher.fetch_db_key.assert_called_once_with(wechat_install_path="D:/WeChat")
-        self.assertEqual(result["db_key"], "b" * 64)
-        self.assertEqual(result["method"], "hook")
-        self.assertEqual(result["fallback_from"], "key_v4")
-        self.assertIn("v4 unavailable", result["key_v4_error"])
+            with self.assertRaisesRegex(RuntimeError, "v4 unavailable"):
+                key_service.get_db_key_workflow(
+                    wechat_install_path="D:/WeChat",
+                    db_storage_path="D:/xwechat_files/wxid/db_storage",
+                )
 
     def test_local_image_keys_do_not_match_by_substring(self) -> None:
         remote_result = {

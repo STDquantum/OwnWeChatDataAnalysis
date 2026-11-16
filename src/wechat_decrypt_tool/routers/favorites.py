@@ -4,7 +4,6 @@ import json
 import re
 import sqlite3
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Optional
 from xml.etree import ElementTree as ET
 
@@ -787,7 +786,7 @@ def list_favorites(
     q: str = "",
     kind: str = "all",
     tag_id: int = Query(0, ge=0),
-    source: str = Query("realtime", pattern="^(realtime|decrypted)$"),
+    source: str = Query("decrypted", pattern="^(realtime|decrypted)$"),
     limit: int = Query(80, ge=1, le=_MAX_LIMIT),
     offset: int = Query(0, ge=0),
 ):

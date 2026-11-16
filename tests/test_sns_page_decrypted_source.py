@@ -1,16 +1,11 @@
 import sqlite3
 import sys
-import threading
 import unittest
 import re
 import inspect
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 from unittest import mock
-
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,17 +23,11 @@ class TestSnsPageDecryptedSource(unittest.TestCase):
             account_dir.mkdir(parents=True)
             (account_dir / "sns.db").write_bytes(b"snapshot")
 
-            with (
-                mock.patch.object(sns_router, "_resolve_account_dir", return_value=account_dir),
-                mock.patch.object(sns_router.WCDB_REALTIME, "get_status") as get_status,
-                mock.patch.object(sns_router.WCDB_REALTIME, "ensure_connected") as ensure_connected,
-            ):
+            with mock.patch.object(sns_router, "_resolve_account_dir", return_value=account_dir):
                 before = sns_router.get_sns_snapshot_status(account=account_dir.name)
                 (account_dir / "sns.db-wal").write_bytes(b"wal-change")
                 after = sns_router.get_sns_snapshot_status(account=account_dir.name)
 
-        get_status.assert_not_called()
-        ensure_connected.assert_not_called()
         self.assertEqual(before.get("status"), "ok")
         self.assertTrue(before.get("available"))
         self.assertNotEqual(before.get("version"), after.get("version"))
@@ -64,24 +53,12 @@ class TestSnsPageDecryptedSource(unittest.TestCase):
 
             for requested_source in ("decrypted", "local", "sqlite"):
                 with self.subTest(source=requested_source):
-                    with (
-                        mock.patch.object(sns_router, "_resolve_account_dir", return_value=account_dir),
-                        mock.patch.object(sns_router.WCDB_REALTIME, "get_status") as get_status,
-                        mock.patch.object(
-                            sns_router.WCDB_REALTIME,
-                            "ensure_connected",
-                            side_effect=AssertionError("decrypted self_info must not open WCDB"),
-                        ) as ensure_connected,
-                        mock.patch.object(sns_router, "_wcdb_get_display_names") as get_display_names,
-                    ):
+                    with mock.patch.object(sns_router, "_resolve_account_dir", return_value=account_dir):
                         response = sns_router.api_sns_self_info(
                             account=account_dir.name,
                             source=requested_source,
                         )
 
-                    get_status.assert_not_called()
-                    ensure_connected.assert_not_called()
-                    get_display_names.assert_not_called()
                     self.assertEqual(response.get("nickname"), "Local nickname")
                     self.assertEqual(response.get("source"), "contact_db_nickname")
 
@@ -113,18 +90,7 @@ class TestSnsPageDecryptedSource(unittest.TestCase):
 
             for requested_source in ("decrypted", "local", "sqlite"):
                 with self.subTest(source=requested_source):
-                    with (
-                        mock.patch.object(sns_router, "_resolve_account_dir", return_value=account_dir),
-                        mock.patch.object(sns_router.WCDB_REALTIME, "is_connected", return_value=True) as is_connected,
-                        mock.patch.object(
-                            sns_router.WCDB_REALTIME,
-                            "ensure_connected",
-                            side_effect=AssertionError("decrypted timeline must not open WCDB"),
-                        ) as ensure_connected,
-                        mock.patch.object(sns_router, "_wcdb_exec_query") as exec_query,
-                        mock.patch.object(sns_router, "_wcdb_get_sns_timeline") as get_sns_timeline,
-                        mock.patch.object(sns_router.WCDB_REALTIME, "get_recent_failure") as get_recent_failure,
-                    ):
+                    with mock.patch.object(sns_router, "_resolve_account_dir", return_value=account_dir):
                         response = sns_router.list_sns_timeline(
                             account=account_dir.name,
                             limit=20,
@@ -132,11 +98,6 @@ class TestSnsPageDecryptedSource(unittest.TestCase):
                             source=requested_source,
                         )
 
-                    is_connected.assert_not_called()
-                    ensure_connected.assert_not_called()
-                    exec_query.assert_not_called()
-                    get_sns_timeline.assert_not_called()
-                    get_recent_failure.assert_not_called()
                     self.assertEqual(response.get("source"), "decrypted")
                     self.assertEqual(response.get("sourceRequested"), "decrypted")
                     self.assertEqual(len(response.get("timeline") or []), 1)
@@ -349,86 +310,7 @@ class TestSnsPageDecryptedSource(unittest.TestCase):
             "auto",
         )
 
-    def test_sns_avatar_route_decrypted_source_skips_wcdb_fallback(self):
-        with TemporaryDirectory() as td:
-            account_dir = Path(td) / "wxid_me"
-            account_dir.mkdir(parents=True)
-            conn = sqlite3.connect(str(account_dir / "head_image.db"))
-            try:
-                conn.execute(
-                    "CREATE TABLE head_image ("
-                    "username TEXT, md5 TEXT, update_time INTEGER, image_buffer BLOB"
-                    ")"
-                )
-                conn.commit()
-            finally:
-                conn.close()
-
-            app = FastAPI()
-            app.include_router(chat_media_router.router)
-            client = TestClient(app)
-            with (
-                mock.patch.object(chat_media_router, "_resolve_account_dir", return_value=account_dir),
-                mock.patch.object(chat_media_router, "is_avatar_cache_enabled", return_value=False),
-                mock.patch.object(
-                    chat_media_router.WCDB_REALTIME,
-                    "ensure_connected",
-                    side_effect=AssertionError("decrypted avatar must not open WCDB"),
-                ) as ensure_connected,
-            ):
-                for requested_source in ("decrypted", "local", "sqlite"):
-                    with self.subTest(source=requested_source):
-                        params = {
-                            "account": account_dir.name,
-                            "username": "wxid_friend",
-                        }
-                        params["source"] = requested_source
-                        response = client.get("/api/chat/avatar", params=params)
-                        self.assertEqual(response.status_code, 404)
-
-        ensure_connected.assert_not_called()
-
-    def test_timeline_explicit_auto_preserves_realtime_behavior(self):
-        with TemporaryDirectory() as td:
-            account_dir = Path(td) / "wxid_me"
-            account_dir.mkdir(parents=True)
-            realtime_storage = Path(td) / "live" / "db_storage"
-            realtime_storage.mkdir(parents=True)
-            realtime_connection = SimpleNamespace(
-                handle=7,
-                lock=threading.Lock(),
-                db_storage_dir=realtime_storage,
-            )
-            realtime_rows = [
-                {
-                    "id": "42",
-                    "username": "wxid_friend",
-                    "nickname": "Friend",
-                    "createTime": 1700000000,
-                    "contentDesc": "Realtime post",
-                    "media": [],
-                    "likes": [],
-                    "comments": [],
-                }
-            ]
-
-            with (
-                mock.patch.object(sns_router, "_resolve_account_dir", return_value=account_dir),
-                mock.patch.object(sns_router.WCDB_REALTIME, "is_connected", return_value=False),
-                mock.patch.object(
-                    sns_router.WCDB_REALTIME,
-                    "ensure_connected",
-                    return_value=realtime_connection,
-                ) as ensure_connected,
-                mock.patch.object(sns_router, "_wcdb_get_sns_timeline", return_value=realtime_rows),
-            ):
-                response = sns_router.list_sns_timeline(account=account_dir.name, source="auto")
-
-        ensure_connected.assert_called_once_with(account_dir)
-        self.assertEqual(response.get("source"), "wcdb")
-        self.assertEqual((response.get("timeline") or [])[0].get("contentDesc"), "Realtime post")
-
-    def test_timeline_auto_falls_back_to_decrypted_snapshot(self):
+    def test_timeline_auto_reads_decrypted_snapshot(self):
         with TemporaryDirectory() as td:
             account_dir = Path(td) / "wxid_me"
             account_dir.mkdir(parents=True)
@@ -448,43 +330,26 @@ class TestSnsPageDecryptedSource(unittest.TestCase):
             finally:
                 conn.close()
 
-            realtime_error = sns_router.WCDBRealtimeError("WCDB sidecar unavailable")
-            with (
-                mock.patch.object(sns_router, "_resolve_account_dir", return_value=account_dir),
-                mock.patch.object(sns_router.WCDB_REALTIME, "is_connected", return_value=False),
-                mock.patch.object(
-                    sns_router.WCDB_REALTIME,
-                    "ensure_connected",
-                    side_effect=realtime_error,
-                ),
-                mock.patch.object(
-                    sns_router.WCDB_REALTIME,
-                    "get_recent_failure",
-                    return_value={"retry_after_seconds": 30},
-                ),
-            ):
+            with mock.patch.object(sns_router, "_resolve_account_dir", return_value=account_dir):
                 response = sns_router.list_sns_timeline(account=account_dir.name, source="auto")
 
         self.assertEqual(response.get("source"), "sqlite")
         self.assertEqual(response.get("sourceRequested"), "auto")
-        self.assertTrue(response.get("sourceFallback"))
-        self.assertIn("sidecar unavailable", response.get("sourceFallbackReason") or "")
+        self.assertFalse(response.get("sourceFallback"))
+        self.assertEqual(response.get("sourceFallbackReason"), "")
+        self.assertEqual((response.get("timeline") or [])[0].get("contentDesc"), "Cached post")
 
     def test_timeline_decrypted_missing_snapshot_returns_404(self):
         with TemporaryDirectory() as td:
             account_dir = Path(td) / "wxid_me"
             account_dir.mkdir(parents=True)
-            with (
-                mock.patch.object(sns_router, "_resolve_account_dir", return_value=account_dir),
-                mock.patch.object(sns_router.WCDB_REALTIME, "ensure_connected") as ensure_connected,
-            ):
+            with mock.patch.object(sns_router, "_resolve_account_dir", return_value=account_dir):
                 with self.assertRaises(sns_router.HTTPException) as raised:
                     sns_router.list_sns_timeline(
                         account=account_dir.name,
                         source="decrypted",
                     )
 
-        ensure_connected.assert_not_called()
         self.assertEqual(raised.exception.status_code, 404)
         self.assertIn("sns.db not found", str(raised.exception.detail))
 

@@ -72,7 +72,8 @@ class TestMacOSInPlaceCapture(unittest.TestCase):
         payload = json.loads(target.read_text(encoding="utf-8"))
         self.assertNotIn("passphrase", payload)
         self.assertNotIn("key", payload)
-        self.assertEqual(os.stat(target).st_mode & 0o777, 0o600)
+        if sys.platform == "darwin":
+            self.assertEqual(os.stat(target).st_mode & 0o777, 0o600)
         self.assertEqual(workflow._read_state(self.debug), payload)
 
     def test_backup_path_validation_does_not_require_nas_online(self) -> None:

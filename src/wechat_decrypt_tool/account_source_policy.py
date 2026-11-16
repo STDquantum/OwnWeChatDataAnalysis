@@ -31,7 +31,7 @@ def source_metadata_prefers_decrypted_snapshot(value: Any) -> bool:
 def account_prefers_decrypted_snapshot(account_dir: Path) -> bool:
     account_path = Path(account_dir)
     # clean-room 模式：没有 native core，实时读取统一走"已解密库 + WAL 增量贴页"，
-    # 因此直接认定快照优先，避免上层把它当成 WCDB 失败并弹兜底横幅。
+    # 因此直接认定快照优先，避免上层把它当成实时读取失败并弹兜底横幅。
     if os.environ.get("WCE_FREE_BACKEND") == "1":
         return (account_path / "session.db").is_file()
     if not source_metadata_prefers_decrypted_snapshot(

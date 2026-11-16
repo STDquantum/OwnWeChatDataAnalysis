@@ -442,7 +442,7 @@ def _decode_message_content(compress_value: Any, message_value: Any) -> str:
 
     msg_text = _decode_sqlite_text(message_value)
 
-    # Realtime WCDB mode can return message_content as a hex/base64 encoded blob string
+    # Realtime mode can return message_content as a hex/base64 encoded blob string
     # (often a zstd frame starting with 28b52ffd...), while compress_content is null.
     # NOTE: some callers set sqlite3.text_factory=bytes, so TEXT may arrive as bytes even when it
     # is actually hex/base64 text; decode from msg_text, not from the raw python type.

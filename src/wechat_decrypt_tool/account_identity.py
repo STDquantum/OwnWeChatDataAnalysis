@@ -177,11 +177,12 @@ def normalize_native_account_name(dir_name: Any) -> str:
         return trimmed
 
     if trimmed.lower().startswith("wxid_"):
+        # wxid_ 前缀下要求 wxid_ 之后仍有独立分段、再跟 4 位 hex 后缀；
+        # 形如 ``wxid_dead`` 的普通 wxid 不二次剥离。
         suffix_match = re.match(
             r"^(wxid_.+)_([0-9a-fA-F]{4})$", trimmed, flags=re.IGNORECASE
         )
-        if suffix_match is not None:
-            return suffix_match.group(1)
+        return suffix_match.group(1) if suffix_match is not None else trimmed
     suffix_match = re.match(r"^(.+)_([0-9a-fA-F]{4})$", trimmed)
     return suffix_match.group(1) if suffix_match is not None else trimmed
 

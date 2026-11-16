@@ -2228,7 +2228,6 @@ export const useChatMessages = ({
     const params = {
       account,
       q: username,
-      source: 'realtime',
       limit: 200,
       offset: 0
     }

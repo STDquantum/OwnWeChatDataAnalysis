@@ -15,6 +15,8 @@ from key_extractor.core import prepare_capture
 
 @pytest.fixture
 def prepared(tmp_path, monkeypatch):
+    if sys.platform != "darwin":
+        pytest.skip("in-place prepare/confirm 编排仅 macOS 可用")
     app, debug, backup = tmp_path / "WeChat.app", tmp_path / "debug", tmp_path / "backups"
     app.mkdir()
     monkeypatch.setattr(workflow, "DEFAULT_WECHAT_APP", app)

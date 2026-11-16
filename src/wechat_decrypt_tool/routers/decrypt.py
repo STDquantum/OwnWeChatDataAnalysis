@@ -13,7 +13,6 @@ from pydantic import BaseModel, Field
 from starlette.responses import StreamingResponse
 
 from ..app_paths import get_output_databases_dir
-from ..chat_realtime_autosync import CHAT_REALTIME_AUTOSYNC
 from ..logging_config import get_logger
 from ..path_fix import PathFixRoute
 from ..key_store import upsert_account_keys_in_store
@@ -61,29 +60,9 @@ def _resolve_decrypt_guard_accounts(db_storage_path: str) -> list[str]:
     return _normalize_decrypt_guard_accounts((scan_result.get("account_databases") or {}).keys())
 
 
-def _get_realtime_sync_all_lock(account: str):
-    from .chat import _realtime_sync_all_lock
-
-    return _realtime_sync_all_lock(account)
-
-
 def _release_decrypt_account_guards(guards: list[tuple[str, Any]], *, reason: str) -> None:
-    for account, lock in reversed(list(guards or [])):
-        try:
-            lock.release()
-            logger.info("[decrypt] released realtime sync_all lock account=%s reason=%s", account, reason)
-        except Exception:
-            logger.exception("[decrypt] release realtime sync_all lock failed account=%s reason=%s", account, reason)
-
-        try:
-            CHAT_REALTIME_AUTOSYNC.resume_account(account, reason=reason)
-            logger.info("[decrypt] resumed realtime autosync for account after decrypt account=%s reason=%s", account, reason)
-        except Exception:
-            logger.exception(
-                "[decrypt] resume realtime autosync failed account=%s reason=%s",
-                account,
-                reason,
-            )
+    # Clean-room 后端无并发 realtime 写入线程，解密守卫为兼容旧调用链保留的空实现。
+    return None
 
 
 async def _release_decrypt_guards_after_worker(
@@ -157,39 +136,9 @@ def _defer_decrypt_guard_acquire_cleanup(
 
 
 def _acquire_decrypt_account_guards(accounts: Any, *, reason: str) -> list[tuple[str, Any]]:
-    guards: list[tuple[str, Any]] = []
-
-    for account in _normalize_decrypt_guard_accounts(accounts):
-        paused = False
-        try:
-            CHAT_REALTIME_AUTOSYNC.pause_account(account, reason=reason)
-            paused = True
-            logger.info("[decrypt] paused realtime autosync for account during decrypt account=%s reason=%s", account, reason)
-
-            lock = _get_realtime_sync_all_lock(account)
-            logger.info("[decrypt] waiting realtime sync_all lock account=%s reason=%s", account, reason)
-            lock.acquire()
-            logger.info("[decrypt] acquired realtime sync_all lock account=%s reason=%s", account, reason)
-            guards.append((account, lock))
-        except Exception:
-            if paused:
-                try:
-                    CHAT_REALTIME_AUTOSYNC.resume_account(account, reason=f"{reason}:acquire_failed")
-                    logger.info(
-                        "[decrypt] resumed realtime autosync after guard acquire failure account=%s reason=%s",
-                        account,
-                        f"{reason}:acquire_failed",
-                    )
-                except Exception:
-                    logger.exception(
-                        "[decrypt] resume realtime autosync after guard acquire failure failed account=%s reason=%s",
-                        account,
-                        reason,
-                    )
-            _release_decrypt_account_guards(guards, reason=reason)
-            raise
-
-    return guards
+    # Clean-room 后端无并发 realtime 写入线程，无需暂停 autosync 或抢占写锁；
+    # 保留函数签名以兼容旧调用链，恒返回空守卫。
+    return []
 
 
 class _DbKeyPersistenceRejected(ValueError):
@@ -729,7 +678,7 @@ async def decrypt_databases_stream(
                 "diagnostic_warning_count": int(diagnostic_warning_count),
             }
 
-            # Save db key for frontend autofill and realtime WCDB access.
+            # Save db key for frontend autofill and realtime feed access.
             db_key_persisted, db_key_persistence_errors = _persist_db_keys(account_results, k)
             result["db_key_persisted"] = db_key_persisted
             result["db_key_persistence_errors"] = db_key_persistence_errors

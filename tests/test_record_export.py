@@ -3,7 +3,6 @@ import hashlib
 import os
 import sqlite3
 import sys
-import threading
 import unittest
 import zipfile
 from pathlib import Path
@@ -34,14 +33,14 @@ def _request() -> Request:
 
 
 class TestRecordExport(unittest.TestCase):
-    def test_favorites_loader_always_requests_realtime(self):
+    def test_favorites_loader_passes_auto_source(self):
         calls = []
 
         def fake_list_favorites(**kwargs):
             calls.append(kwargs)
             return {
                 "account": "wxid_test",
-                "dataSource": "realtime",
+                "dataSource": "decrypted",
                 "items": [],
                 "hasMore": False,
             }
@@ -56,8 +55,8 @@ class TestRecordExport(unittest.TestCase):
             items, meta = record_export._load_records(_request(), req)
 
         self.assertEqual(items, [])
-        self.assertEqual(meta["dataSource"], "realtime")
-        self.assertEqual(calls[0]["source"], "realtime")
+        self.assertEqual(meta["dataSource"], "decrypted")
+        self.assertEqual(calls[0]["source"], "auto")
         self.assertEqual(calls[0]["kind"], "all")
 
     def test_type_filter_uses_natural_dataset_types(self):
@@ -686,53 +685,6 @@ class TestRecordExport(unittest.TestCase):
             self.assertIn('class="wechat-location-card', html_text)
             self.assertIn("人民广场", html_text)
             self.assertIn("uri.amap.com/marker", html_text)
-
-    def test_materialize_voice_falls_back_to_realtime_media_database(self):
-        from wechat_decrypt_tool import chat_export_service
-
-        with TemporaryDirectory() as td:
-            root = Path(td)
-            account_dir = root / "wxid_test"
-            realtime_storage = root / "live" / "db_storage"
-            realtime_media_dir = realtime_storage / "message"
-            realtime_media_dir.mkdir(parents=True)
-            realtime_db = realtime_media_dir / "media_0.db"
-            realtime_db.touch()
-            realtime = SimpleNamespace(
-                handle=7,
-                db_storage_dir=realtime_storage,
-                lock=threading.Lock(),
-            )
-            zip_path = root / "voice.zip"
-
-            with (
-                zipfile.ZipFile(zip_path, "w") as zf,
-                patch.object(chat_export_service.WCDB_REALTIME, "ensure_connected", return_value=realtime),
-                patch.object(
-                    chat_export_service,
-                    "_wcdb_exec_query",
-                    return_value=[{"voice_data": "53494c4b5f564f494345"}],
-                ) as realtime_query,
-                patch.object(
-                    chat_export_service,
-                    "_convert_silk_to_browser_audio",
-                    return_value=(b"MP3_VOICE", "mp3", "audio/mpeg"),
-                ),
-            ):
-                arc, is_new = chat_export_service._materialize_voice(
-                    zf=zf,
-                    account_dir=account_dir,
-                    media_db_path=account_dir / "media_0.db",
-                    server_id=123456,
-                    media_written={},
-                )
-
-            self.assertTrue(is_new)
-            self.assertEqual(arc, "media/voices/voice_123456.mp3")
-            with zipfile.ZipFile(zip_path, "r") as zf:
-                self.assertEqual(zf.read(arc), b"MP3_VOICE")
-            self.assertEqual(realtime_query.call_args.kwargs["path"], str(realtime_db))
-            self.assertIn("svr_id = 123456", realtime_query.call_args.kwargs["sql"])
 
 
 if __name__ == "__main__":

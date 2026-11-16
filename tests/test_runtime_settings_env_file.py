@@ -16,26 +16,31 @@ from wechat_decrypt_tool import runtime_settings
 class TestEnvFilePath(unittest.TestCase):
     """Regression for issue #87: frozen builds wrote `.env` into the signed bundle."""
 
-    def _chdir(self, path) -> Path:
+    def _chdir(self, path):
         prev = os.getcwd()
         os.chdir(path)
-        self.addCleanup(os.chdir, prev)
-        return Path.cwd()
+        return Path.cwd(), prev
 
     def test_dev_project_root_gets_env_file(self):
         with TemporaryDirectory() as td:
             (Path(td) / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
-            cwd = self._chdir(td)
-            self.assertEqual(runtime_settings.get_env_file_path(), cwd / ".env")
+            cwd, prev = self._chdir(td)
+            try:
+                self.assertEqual(runtime_settings.get_env_file_path(), cwd / ".env")
+            finally:
+                os.chdir(prev)
 
     def test_frozen_build_never_writes_env(self):
         with TemporaryDirectory() as td:
             (Path(td) / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
-            cwd = self._chdir(td)
-            with patch.object(runtime_settings.sys, "frozen", True, create=True):
-                self.assertIsNone(runtime_settings.get_env_file_path())
-                self.assertIsNone(runtime_settings.write_backend_port_env_file(12345))
-            self.assertFalse((cwd / ".env").exists())
+            cwd, prev = self._chdir(td)
+            try:
+                with patch.object(runtime_settings.sys, "frozen", True, create=True):
+                    self.assertIsNone(runtime_settings.get_env_file_path())
+                    self.assertIsNone(runtime_settings.write_backend_port_env_file(12345))
+                self.assertFalse((cwd / ".env").exists())
+            finally:
+                os.chdir(prev)
 
     def test_explicit_env_file_override_wins_even_when_frozen(self):
         with TemporaryDirectory() as td:

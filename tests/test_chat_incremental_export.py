@@ -671,11 +671,15 @@ class TestChatIncrementalExport(unittest.TestCase):
                     self.assertEqual([item["convDir"] for item in catalog(folder)], expected)
 
                     # Appending real messages also updates the existing entry in place.
-                    with sqlite3.connect(str(account_dir / "message_0.db")) as connection:
+                    connection = sqlite3.connect(str(account_dir / "message_0.db"))
+                    try:
                         connection.execute(
                             f"INSERT INTO {self._message_table(usernames[0])} VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                             (8, 1008, 1, 8, 2, 1735689800, "新增消息不改变联系人位置", None),
                         )
+                        connection.commit()
+                    finally:
+                        connection.close()
                     appended = export([usernames[0]])
                     self.assertEqual(appended.incremental.get("messagesAdded"), 1)
                     self.assertEqual([item["convDir"] for item in catalog(folder)], expected)

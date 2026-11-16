@@ -442,15 +442,13 @@ class TestChatExportHtmlFormat(unittest.TestCase):
                     self.assertNotIn("bento-container", css_text)
 
                     js_text = zf.read(js_asset).decode("utf-8", errors="ignore")
-                    self.assertIn("Function", js_text)
-                    self.assertIn("atob", js_text)
                     self.assertNotIn("wceMobileToolsToggle", js_text)
                     self.assertNotIn("wechat-voice-bubble", js_text)
                     self.assertNotIn("voice-playing", js_text)
                     self.assertNotIn("data-wce-quote-voice-btn", js_text)
 
                     integrity_text = zf.read(integrity_asset).decode("utf-8", errors="ignore")
-                    self.assertIn("__','WCE','_I", integrity_text)
+                    self.assertIn("sealFormat", integrity_text)
                     self.assertNotIn("manifest.json", integrity_text)
                     self.assertNotIn("messages.html", integrity_text)
 

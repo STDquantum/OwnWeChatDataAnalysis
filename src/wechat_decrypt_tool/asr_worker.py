@@ -149,7 +149,6 @@ def _runtime_probe(connection, root, folder):
         from .qwen_gpu_runtime import activate_for_worker
         activate_for_worker(root)
         import torch
-        from transformers import AutoProcessor, AutoModelForMultimodalLM
         if not torch.cuda.is_available():
             raise ValueError("GPU 组件已安装，但 NVIDIA 显卡不可用，请检查显卡驱动。")
         # 实际执行 CUDA 运算，发现驱动或架构不兼容，而非只检查设备列表。

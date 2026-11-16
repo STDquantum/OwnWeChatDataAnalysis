@@ -76,7 +76,11 @@ class TestKeyServiceManualWechatInstallPath(unittest.TestCase):
                 autospec=True,
                 return_value=4321,
             ) as launch_mock:
-                result = key_service.get_db_key_workflow(wechat_install_path=str(install_dir))
+                result = key_service.get_db_key_workflow(
+                    wechat_install_path=str(install_dir),
+                    key_mode="hook",
+                    manual_hook_confirmed=True,
+                )
 
         self.assertEqual(result["db_key"], "a" * 64)
         kill_mock.assert_called_once()
@@ -114,7 +118,10 @@ class TestKeyServiceManualWechatInstallPath(unittest.TestCase):
                 autospec=True,
                 return_value=2468,
             ):
-                result = key_service.get_db_key_workflow()
+                result = key_service.get_db_key_workflow(
+                    key_mode="hook",
+                    manual_hook_confirmed=True,
+                )
 
         self.assertEqual(result["db_key"], "b" * 64)
         self.assertEqual(fake_wx_key.initialize_calls, [2468])

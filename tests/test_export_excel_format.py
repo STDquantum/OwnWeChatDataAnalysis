@@ -87,7 +87,6 @@ class TestExcelExportFormat(unittest.TestCase):
             account_dir.mkdir()
             with (
                 patch.object(chat_contacts, "_resolve_account_dir", return_value=account_dir),
-                patch.object(chat_contacts, "_resolve_contacts_source_for_account", return_value="decrypted"),
                 patch.object(chat_contacts, "_collect_contacts_for_account", return_value=[contact]),
             ):
                 result = chat_contacts.export_chat_contacts(

@@ -23,6 +23,7 @@ def test_launch_does_not_accept_exit_or_replacement(monkeypatch, second_pid):
     assert error.value.code == "wechat_launch_exited"
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="in-place capture prepare 链路仅 macOS 可用")
 def test_launch_failure_enters_existing_transactional_recovery(tmp_path, monkeypatch):
     app = tmp_path / "WeChat.app"
     app.mkdir()

@@ -298,7 +298,7 @@ def get_in_place_capture_status(*, debug_root: Path = DEFAULT_DEBUG_ROOT) -> dic
     prepared_process_exited = None
     # Read-only health information for the idle login/preflight UI. Never
     # interpret the deliberate post-capture shutdown as an abnormal exit.
-    if stage in {"launched", "preflight_passed"} and state.get("wechat_app_path") == str(DEFAULT_WECHAT_APP):
+    if stage in {"launched", "preflight_passed"} and state.get("wechat_app_path") == DEFAULT_WECHAT_APP.as_posix():
         try:
             expected_pid = int(state.get("debug_pid") or 0)
             if expected_pid > 0:

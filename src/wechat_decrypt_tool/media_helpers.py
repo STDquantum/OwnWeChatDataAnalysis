@@ -304,7 +304,7 @@ def _is_valid_decrypted_sqlite(path: Path) -> bool:
 
 
 def _list_decrypted_accounts() -> list[str]:
-    """列出可用聊天账号名（direct WCDB + legacy decrypted 兼容）。"""
+    """列出可用聊天账号名（本地解密快照目录）。"""
     return list_chat_account_names()
 
 
@@ -1576,9 +1576,8 @@ def _load_account_source_info(account_dir: Path) -> dict[str, Any]:
 def _clean_weflow_account_dir_name(dir_name: str) -> str:
     """按 WeFlow 的账号目录规则清理 wxid。
 
-    WeFlow 在连接 WCDB 前会把形如 `xxx_abcd` 的账号目录清理为 `xxx`，
-    再传给 native `wcdb_set_my_wxid`。这里保持同样规则，避免 suffix 目录名
-    影响实时读取。
+    WeFlow 会把形如 `xxx_abcd` 的账号目录清理为 `xxx`；这里保持同样规则，
+    避免 suffix 目录名影响账号身份解析。
     """
     trimmed = str(dir_name or "").strip()
     if not trimmed:

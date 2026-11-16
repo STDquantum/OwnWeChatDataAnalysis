@@ -13,7 +13,7 @@ from wechat_decrypt_tool.account_identity import (
     resolve_account_self_rowid,
     resolve_account_self_username,
 )
-from wechat_decrypt_tool import media_helpers, wcdb_realtime
+from wechat_decrypt_tool import media_helpers
 from wechat_decrypt_tool.routers import biz as biz_router
 from wechat_decrypt_tool.routers import chat as chat_router
 from wechat_decrypt_tool.routers import chat_contacts as contacts_router
@@ -127,7 +127,6 @@ def test_directory_import_keeps_rollback_outside_account_discovery(tmp_path: Pat
     with (
         patch.object(import_decrypted, "get_output_databases_dir", return_value=output_dir),
         patch.object(import_decrypted, "get_data_dir", return_value=tmp_path / "mac-data"),
-        patch.object(wcdb_realtime.WCDB_REALTIME, "disconnect") as disconnect,
     ):
         events = asyncio.run(_consume_import(source_account))
 
@@ -143,7 +142,6 @@ def test_directory_import_keeps_rollback_outside_account_discovery(tmp_path: Pat
     assert source_info["import_mode"] == "manual_import"
     assert source_info["import_source_path"] == str(source_account)
     assert "db_storage_path" not in source_info
-    disconnect.assert_called_once_with("wxid_windows")
 
 
 def test_imported_snapshot_auto_sessions_never_open_host_realtime_store(tmp_path: Path) -> None:
@@ -152,8 +150,6 @@ def test_imported_snapshot_auto_sessions_never_open_host_realtime_store(tmp_path
 
     with (
         patch.object(chat_router, "_resolve_account_dir", return_value=account_dir),
-        patch.object(chat_router.WCDB_REALTIME, "ensure_connected") as ensure_connected,
-        patch.object(chat_router.WCDB_REALTIME, "get_status") as get_status,
         patch.object(
             chat_router,
             "_load_contact_rows",
@@ -182,8 +178,6 @@ def test_imported_snapshot_auto_sessions_never_open_host_realtime_store(tmp_path
     assert response["source"] == "decrypted"
     assert response["sessions"][0]["username"] == "wxid_windows_friend"
     assert response["sessions"][0]["lastMessage"] == "from windows archive"
-    ensure_connected.assert_not_called()
-    get_status.assert_not_called()
 
 
 def test_imported_snapshot_account_info_reports_decrypted_as_active_source(
@@ -207,35 +201,13 @@ def test_imported_snapshot_account_info_reports_decrypted_as_active_source(
         keys_updated_at="",
     )
 
-    with patch.object(chat_router.WCDB_REALTIME, "get_status") as get_status:
-        result = chat_router._chat_account_context_public(context)
+    result = chat_router._chat_account_context_public(context)
 
     assert result["defaultSource"] == "decrypted"
     assert result["dataSourceStatus"]["activeSource"] == "decrypted"
     assert result["dbStoragePath"] == ""
     assert result["dataSourcePath"] == str(account_dir)
     assert result["realtimeAvailable"] is False
-    get_status.assert_not_called()
-
-
-def test_imported_snapshot_realtime_probe_is_skipped(tmp_path: Path) -> None:
-    account_dir = tmp_path / "wxid_windows"
-    _create_snapshot_pair(account_dir, "wxid_windows")
-
-    with (
-        patch.object(chat_router, "_resolve_account_dir", return_value=account_dir),
-        patch.object(chat_router.WCDB_REALTIME, "get_status") as get_status,
-        patch.object(chat_router.WCDB_REALTIME, "ensure_connected") as ensure_connected,
-    ):
-        response = asyncio.run(
-            chat_router.get_chat_realtime_status(account=account_dir.name)
-        )
-
-    assert response["available"] is False
-    assert response["realtime"]["snapshot_preferred"] is True
-    assert response["realtime"]["probe_attempted"] is False
-    get_status.assert_not_called()
-    ensure_connected.assert_not_called()
 
 
 def test_imported_snapshot_policy_covers_contacts_biz_and_media_paths(
@@ -244,14 +216,17 @@ def test_imported_snapshot_policy_covers_contacts_biz_and_media_paths(
     account_dir = tmp_path / "wxid_windows"
     _create_snapshot_pair(account_dir, "wxid_windows")
 
-    with patch.object(biz_router, "_is_biz_realtime_available") as realtime_available:
-        biz_source = biz_router._resolve_biz_source_for_account("auto", account_dir)
+    biz_source, _, _ = biz_router._connect_biz_source(account_dir, "auto")
+    _, contacts_active, _ = contacts_router._run_contacts_read_with_fallback(
+        account_dir=account_dir,
+        source="auto",
+        read=lambda _source: None,
+    )
 
-    assert contacts_router._resolve_contacts_source_for_account("auto", account_dir) == "decrypted"
+    assert contacts_active == "decrypted"
     assert biz_source == "decrypted"
     assert media_helpers._resolve_account_db_storage_dir(account_dir) is None
     assert media_helpers._resolve_account_wxid_dir(account_dir) is None
-    realtime_available.assert_not_called()
 
 
 def test_imported_snapshot_general_auto_uses_local_database(tmp_path: Path) -> None:
@@ -273,19 +248,17 @@ def test_imported_snapshot_general_auto_uses_local_database(tmp_path: Path) -> N
         prefers_decrypted_snapshot=True,
     )
 
-    with patch.object(general_router, "_open_realtime_db_source") as open_realtime:
-        with general_router._open_db_source(
-            context,
-            source="auto",
-            db_group="general",
-            db_name="general.db",
-            decrypted_name="general.db",
-        ) as source:
-            value = source.execute("SELECT value FROM fixture").fetchone()[0]
+    with general_router._open_db_source(
+        context,
+        source="auto",
+        db_group="general",
+        db_name="general.db",
+        decrypted_name="general.db",
+    ) as source:
+        value = source.execute("SELECT value FROM fixture").fetchone()[0]
 
     assert value == "from Windows archive"
     assert source.source == "decrypted"
-    open_realtime.assert_not_called()
 
 
 def test_imported_snapshot_recovers_self_rowid_and_message_direction(tmp_path: Path) -> None:
@@ -334,7 +307,6 @@ def test_imported_snapshot_recovers_self_rowid_and_message_direction(tmp_path: P
 
     with (
         patch.object(chat_router, "_resolve_account_dir", return_value=account_dir),
-        patch.object(chat_router.WCDB_REALTIME, "ensure_connected") as ensure_connected,
         patch.object(chat_router, "_load_contact_rows", return_value={}),
         patch.object(chat_router, "_query_head_image_usernames", return_value=set()),
         patch.object(chat_router, "_load_usernames_by_display_names", return_value={}),
@@ -354,7 +326,6 @@ def test_imported_snapshot_recovers_self_rowid_and_message_direction(tmp_path: P
     assert [message["isSent"] for message in messages] == [True, False]
     assert messages[0]["senderUsername"] == canonical_account
     assert messages[1]["senderUsername"] == username
-    ensure_connected.assert_not_called()
 
 
 def test_delete_resolved_account_removes_rollbacks_exports_and_key_aliases(
@@ -391,7 +362,6 @@ def test_delete_resolved_account_removes_rollbacks_exports_and_key_aliases(
             return_value=[canonical_account, stale_alias],
         ) as remove_keys,
         patch.object(chat_router, "_list_decrypted_accounts", return_value=[]),
-        patch.object(chat_router.WCDB_REALTIME, "disconnect"),
     ):
         response = chat_router.delete_chat_account(stale_alias)
 

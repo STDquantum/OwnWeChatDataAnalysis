@@ -789,7 +789,7 @@ def ensure_wechat_in_place_debuggable(
             "--preserve-metadata=entitlements",
             "--sign",
             "-",
-            str(staged_app),
+            staged_app.as_posix(),
         ]
         try:
             _run(sign_command, timeout=300)

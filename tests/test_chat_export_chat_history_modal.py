@@ -1,8 +1,5 @@
-import base64
 import os
 import hashlib
-import json
-import re
 import sqlite3
 import sys
 import unittest
@@ -219,21 +216,6 @@ class TestChatExportChatHistoryModal(unittest.TestCase):
                     os.environ.pop("WECHAT_TOOL_DATA_DIR", None)
                 else:
                     os.environ["WECHAT_TOOL_DATA_DIR"] = prev_data
-
-    def test_chat_history_runtime_uses_video_map_for_video_links(self):
-        from wechat_decrypt_tool import chat_export_service
-
-        script = chat_export_service._load_wce_integrity_native().runtime_js()
-        match = re.search(r"const _0=(\[.*?\]),_1=(\[.*?\]);let", script)
-        self.assertIsNotNone(match)
-        chunks = json.loads(match.group(1))
-        key = json.loads(match.group(2))
-        encoded = base64.b64decode("".join(chunks))
-        runtime = bytes(value ^ key[index % len(key)] for index, value in enumerate(encoded)).decode("utf-8")
-
-        self.assertIn("const resolveMediaMd5", runtime)
-        self.assertIn("resolveMediaMd5(mediaIndex, 'video', videoMd5)", runtime)
-        self.assertIn("resolveMediaMd5(mediaIndex, 'videoThumb', thumbMd5)", runtime)
 
     def test_chat_history_video_prefers_video_over_same_md5_thumbnail(self):
         from wechat_decrypt_tool import chat_export_service

@@ -237,10 +237,8 @@ def test_table_corruption_is_not_repaired_or_published(tmp_path, keys):
 
 def test_partial_output_still_saves_cross_database_authenticated_key(monkeypatch):
     import wechat_decrypt_tool.routers.decrypt as router
-    import wechat_decrypt_tool.wcdb_realtime as realtime
     saved = []
     monkeypatch.setattr(router, 'upsert_account_keys_in_store', lambda *a, **kw: saved.append((a,kw)))
-    monkeypatch.setattr(realtime.WCDB_REALTIME, 'disconnect', lambda account: None)
     diags = {name: {'db_name':name, 'key_mode':'sqlcipher_passphrase', 'key_authenticated':True,
                    'success':name != 'session.db', 'diagnostic_status':'quick_check_failed' if name == 'session.db' else 'ok'}
              for name in ['session.db','message_0.db']}

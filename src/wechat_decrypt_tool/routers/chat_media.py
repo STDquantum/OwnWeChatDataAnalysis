@@ -1141,7 +1141,7 @@ async def get_chat_avatar(username: str, account: Optional[str] = None, source: 
     if not head_image_db_path.exists():
         # A direct account may not ship a decrypted head_image.db. Keep the
         # cache fast path, then treat the local source as empty and continue
-        # to the WCDB/remote fallback below.
+        # to the remote fallback below.
         if cached_file is not None and user_entry:
             headers = build_avatar_cache_response_headers(user_entry)
             trace("response:ready", result="user-cache-hit-no-head-image", mediaType=str(user_entry.get("media_type") or ""))

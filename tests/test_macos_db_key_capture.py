@@ -141,7 +141,7 @@ class TestMacOSDBKeyCapture(unittest.TestCase):
             ),
             patch("wechat_decrypt_tool.macos_db_key_capture._wechat_version", return_value=("4.1.12", "269341")),
             patch("wechat_decrypt_tool.macos_db_key_capture._quit_wechat"),
-            patch("wechat_decrypt_tool.macos_db_key_capture._prepare_local_restore_staging"),
+            patch("wechat_decrypt_tool.macos_db_key_capture._prepare_local_restore_staging", return_value=Path("/tmp/staged.app")),
             patch("wechat_decrypt_tool.macos_db_key_capture._run", side_effect=sign_failure),
             patch("wechat_decrypt_tool.macos_db_key_capture._run_as_administrator", side_effect=sign_failure),
             patch(
@@ -268,6 +268,7 @@ class TestMacOSDBKeyCapture(unittest.TestCase):
             _mark_debug_copy(app)
             self.assertTrue(_has_debug_copy_marker(app))
 
+    @unittest.skipUnless(sys.platform == "darwin", "POSIX 权限位 0o600 仅在 macOS 校验")
     def test_saves_passphrase_atomically_with_private_permissions(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             target = save_passphrase("ab" * 32, home=Path(temp_dir))
@@ -280,6 +281,7 @@ class TestMacOSDBKeyCapture(unittest.TestCase):
                 save_passphrase("not-a-key", home=Path(temp_dir))
         self.assertEqual(context.exception.code, "invalid_passphrase")
 
+    @unittest.skipUnless(sys.platform == "darwin", "备份依赖 macOS ditto/unzip 系统命令")
     def test_nas_backup_is_a_metadata_preserving_zip(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

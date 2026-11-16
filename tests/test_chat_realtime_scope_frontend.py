@@ -20,7 +20,6 @@ class TestChatRealtimeScopeFrontend(unittest.TestCase):
         source = (ROOT / "frontend" / "stores" / "chatRealtime.js").read_text(encoding="utf-8")
 
         self.assertIn("const streamScope = ref('all')", source)
-        self.assertIn("scope=${encodeURIComponent(streamScope.value)}", source)
         self.assertIn("document.visibilityState === 'hidden'", source)
         self.assertIn("document.addEventListener('visibilitychange'", source)
 

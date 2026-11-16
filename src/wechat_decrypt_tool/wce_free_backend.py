@@ -5,8 +5,8 @@
 
 1. `decrypt_wechat_databases()` 的纯 Python 解密路径（本仓库本来就有，这里给出
    一条可替换、可逐字节对拍的第二实现，用环境变量 `WCE_FREE_DECRYPT=1` 打开）；
-2. `native_core_database.open_native_core_database_source()` 的 native 依赖，
-   在没有 broker/client 二进制时退化为"临时解一份明文库 + sqlite3 查询"。
+2. 旧 native 数据库源（已剥离归档）的依赖，在没有 broker/client 二进制时退化为
+   "临时解一份明文库 + sqlite3 查询"。
 
 两个入口都只依赖 `sqlite3` + `pycryptodome`（wce_free 自带），不需要 native 组件、
 不需要授权、不需要联网。
@@ -182,7 +182,7 @@ def normalize_journal_mode(path: Path) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# native_core_database 的纯 Python 替身
+# 旧 native 数据库源的纯 Python 替身
 # --------------------------------------------------------------------------- #
 
 class WceFreeRow(dict):

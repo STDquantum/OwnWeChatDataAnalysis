@@ -76,11 +76,8 @@ class TestImageGroupInfoChatApi(unittest.TestCase):
     def _common_patches(self, account_dir: Path, conn: _DummyConn):
         return (
             patch.object(chat_router, "_resolve_account_dir", return_value=account_dir),
-            patch.object(chat_router.WCDB_REALTIME, "ensure_connected", return_value=conn),
             patch.object(chat_router, "_load_contact_rows", return_value={}),
             patch.object(chat_router, "_query_head_image_usernames", return_value=set()),
-            patch.object(chat_router, "_wcdb_get_display_names", return_value={}),
-            patch.object(chat_router, "_wcdb_get_avatar_urls", return_value={}),
             patch.object(chat_router, "_load_usernames_by_display_names", return_value={}),
             patch.object(chat_router, "_load_group_nickname_map", return_value={}),
         )
@@ -93,49 +90,6 @@ class TestImageGroupInfoChatApi(unittest.TestCase):
         self.assertEqual(messages[0].get("imageGroupType"), "1")
         self.assertEqual(messages[0].get("imageGroupId"), GROUP_ID)
         self.assertEqual(messages[0].get("imageGroupCount"), 4)
-
-    def test_realtime_messages_expose_image_group_metadata(self):
-        row = chat_router._normalize_realtime_message_item(
-            {
-                "localId": 1,
-                "serverId": 123,
-                "localType": 3,
-                "sortSeq": 1700000000000,
-                "realSenderId": 2,
-                "createTime": 1700000000,
-                "messageContent": _image_xml(),
-                "compressContent": None,
-                "packedInfoData": None,
-                "senderUsername": "wxid_friend",
-            }
-        )
-
-        with TemporaryDirectory() as td:
-            account_dir = Path(td) / "acc"
-            account_dir.mkdir(parents=True)
-            conn = _DummyConn()
-            common = self._common_patches(account_dir, conn)
-            with ExitStack() as stack:
-                for context in common:
-                    stack.enter_context(context)
-                stack.enter_context(patch.object(
-                    chat_router,
-                    "_fetch_realtime_message_rows_via_exec",
-                    return_value=([], False, None, "", None),
-                ))
-                stack.enter_context(patch.object(
-                    chat_router,
-                    "_fetch_realtime_message_rows_via_cursor",
-                    return_value=([row], False),
-                ))
-                response = chat_router.list_chat_messages(
-                    _DummyRequest(),
-                    username="wxid_friend",
-                    account="acc",
-                    source="realtime",
-                )
-
-        self._assert_group_fields(response)
 
     def test_decrypted_messages_expose_image_group_metadata(self):
         with TemporaryDirectory() as td:

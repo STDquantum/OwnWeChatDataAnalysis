@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import platform
 import shutil
@@ -115,76 +114,18 @@ def mac_image_scan_library_path() -> Path:
     )
 
 
-def mac_native_core_paths() -> tuple[Path, Path, Path]:
-    return (
-        _first_existing_native_resource(
-            Path("libwechatdb_client.dylib"),
-            explicit=str(
-                os.environ.get("WECHAT_TOOL_NATIVE_CORE_LIBRARY", "") or ""
-            ).strip(),
-        ),
-        _first_existing_native_resource(
-            Path("wechatdb_broker"),
-            explicit=str(
-                os.environ.get("WECHAT_TOOL_NATIVE_CORE_BROKER", "") or ""
-            ).strip(),
-        ),
-        _first_existing_native_resource(Path("wechatdb_native_build.json")),
-    )
-
-
-def _native_core_resources_ready(paths: tuple[Path, Path, Path]) -> bool:
-    client, broker, manifest_path = paths
-    try:
-        if not client.is_file() or not broker.is_file() or not manifest_path.is_file():
-            return False
-        if client.stat().st_size <= 0 or broker.stat().st_size <= 0:
-            return False
-        if manifest_path.stat().st_size <= 0 or manifest_path.stat().st_size > 16 * 1024:
-            return False
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
-        return False
-    if (
-        not isinstance(manifest, dict)
-        or not str(manifest.get("buildId") or "").strip()
-        or not isinstance(manifest.get("developmentBuild"), bool)
-    ):
-        return False
-    if manifest.get("schemaVersion") == 2 and "platform" not in manifest:
-        return True
-    if manifest.get("schemaVersion") != 3 or manifest.get("platform") != "macos":
-        return False
-    source_fields = {
-        name
-        for name in ("sourceRuntime", "macosHostVerification")
-        if name in manifest
-    }
-    return not source_fields or (
-        source_fields == {"sourceRuntime", "macosHostVerification"}
-        and manifest.get("sourceRuntime") is True
-        and manifest.get("macosHostVerification") == "same-user-direct-parent"
-    )
-
-
 def runtime_capabilities() -> dict[str, Any]:
     system = current_platform()
     architecture = (platform.machine() or "unknown").lower()
     apple_silicon = system == "macos" and architecture in {"arm64", "aarch64"}
     helper = mac_image_scan_helper_path() if system == "macos" else None
     image_scan_library = mac_image_scan_library_path() if system == "macos" else None
-    native_core_paths = mac_native_core_paths() if system == "macos" else None
     image_scan_ready = bool(
         helper
         and image_scan_library
         and helper.is_file()
         and image_scan_library.is_file()
         and helper.parent.resolve() == image_scan_library.parent.resolve()
-    )
-    realtime_ready = bool(
-        apple_silicon
-        and native_core_paths
-        and _native_core_resources_ready(native_core_paths)
     )
     # Keep the response field name for frontend compatibility. The current
     # implementation compiles a small native Mach exception helper and only
@@ -224,12 +165,10 @@ def runtime_capabilities() -> dict[str, Any]:
             if system == "macos" and not image_scan_ready
             else ""
         ),
-        "realtime_wcdb": system == "windows" or realtime_ready,
-        "realtime_wcdb_note": (
-            "macOS 实时 WCDB 当前仅支持 Apple Silicon。"
-            if system == "macos" and not apple_silicon
-            else "macOS 实时 WCDB 原生资源缺失，请重新安装完整发行包。"
-            if system == "macos" and not realtime_ready
+        "native_realtime": False,
+        "native_realtime_note": (
+            "macOS 实时读取组件未包含在此版本中，消息与收藏请使用解密快照。"
+            if system == "macos"
             else ""
         ),
         "wechat_process_media_hook": system == "windows",
@@ -260,6 +199,5 @@ __all__ = [
     "mac_image_scan_helper_path",
     "mac_image_scan_library_path",
     "mac_db_key_bundle_dir",
-    "mac_native_core_paths",
     "runtime_capabilities",
 ]

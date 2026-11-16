@@ -31,8 +31,6 @@ class TestChatSwitchPerformanceFrontend(unittest.TestCase):
         self.assertIn("Symbol.for('wechat-data-analysis.chat-realtime-streams')", source)
         self.assertIn("previous.source.close()", source)
         self.assertIn("registry?.get(streamKey)?.source !== source", source)
-        self.assertIn("initialSnapshotPending", source)
-        self.assertIn("CHANGE_MAX_WAIT_MS", source)
         self.assertIn("if (!silent) {", source)
 
     def test_session_refreshes_are_cancelled_deduplicated_and_throttled(self):

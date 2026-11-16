@@ -68,8 +68,6 @@ class TestVoiceTranscriptionContract(unittest.TestCase):
         self.assertIn('const os = require("os");', build)
         self.assertIn('"--smoke-opencc"', build)
         self.assertNotIn("windowsNativeCandidates", build)
-        self.assertIn("buildIntegrityNativeBinary()", build)
-        self.assertIn("runIntegrityPreflight(process.env, integrityNativeBinary)", build)
         self.assertIn('spawnSync("uv", args', build)
         self.assertIn("runPackagedOpenccSmoke(packagedBackend)", build)
 

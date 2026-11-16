@@ -339,7 +339,7 @@ const refreshSelectedMessagesInBackground = async () => {
 }
 
 const syncAllBizRealtime = async () => {
-  // 服务号页面现在默认直接读取 WCDB realtime（source=auto），不再依赖先同步到本地 output 库。
+  // 服务号页面现在默认直接读取 realtime 增量（source=auto），不再依赖先同步到本地 output 库。
   // 因此收到 db_storage 变化后直接刷新服务号列表和当前服务号消息，避免 sync_all 没有插入本地库时漏刷。
   try {
     await fetchAccounts({ preserveSelection: true, silent: true })

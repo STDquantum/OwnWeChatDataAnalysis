@@ -190,7 +190,7 @@
       @close="closeGroupAnnouncement"
     >
       <p
-        class="whitespace-pre-wrap break-words text-sm leading-7 text-[#3f4a44]"
+        class="whitespace-pre-wrap break-words text-sm leading-7 text-[color:var(--app-text-primary)]"
         :class="{ 'privacy-blur': privacyMode }"
       >{{ groupAnnouncement }}</p>
     </GuideDialog>

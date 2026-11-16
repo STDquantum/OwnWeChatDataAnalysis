@@ -108,8 +108,7 @@ class TestVoiceBatchManager(unittest.TestCase):
             _seed_voice_db(account_dir / "media_0.db", [(3, 30, b"c"), (1, 10, b"a")])
             _seed_voice_db(account_dir / "media_1.db", [(2, 20, b"b"), (3, 31, b"new-c")])
 
-            with patch("wechat_decrypt_tool.voice_transcription._list_realtime_voice_server_ids", return_value=[]):
-                self.assertEqual(list_voice_server_ids(account_dir), [1, 2, 3])
+            self.assertEqual(list_voice_server_ids(account_dir), [1, 2, 3])
 
     def test_batch_job_reports_cached_success_failure_and_completion(self):
         service = Mock(spec=VoiceTranscriptionService)
@@ -1094,7 +1093,6 @@ class TestVoiceModelDeletion(unittest.TestCase):
             with (
                 patch("wechat_decrypt_tool.voice_transcription.get_voice_model_storage_root", return_value=root),
                 patch("wechat_decrypt_tool.voice_transcription.get_legacy_voice_model_storage_root", return_value=Path(tmp) / "legacy"),
-                patch("faster_whisper.utils.download_model", side_effect=RuntimeError("cache miss")),
                 patch("wechat_decrypt_tool.voice_transcription.VOICE_MODEL_DOWNLOAD_MANAGER.latest_by_model", return_value={}),
                 patch("wechat_decrypt_tool.voice_transcription.VOICE_TRANSCRIPTION_BATCH_MANAGER.has_active_model", return_value=False),
                 patch("wechat_decrypt_tool.voice_transcription.get_voice_transcription_service", return_value=SimpleNamespace(config=VoiceTranscriptionConfig(model="medium"))),
@@ -1560,7 +1558,7 @@ class TestVoiceExportModelActivity(unittest.TestCase):
             patch.object(chat_export_service, "release_voice_model_activity") as release,
             patch.object(manager, "_run_job", side_effect=finish_export),
         ):
-            manager._run_job_safe(job, Path("synthetic-account"), report_outcome=False)
+            manager._run_job_safe(job, Path("synthetic-account"))
 
         acquire.assert_called_once_with("turbo")
         release.assert_called_once_with("turbo")

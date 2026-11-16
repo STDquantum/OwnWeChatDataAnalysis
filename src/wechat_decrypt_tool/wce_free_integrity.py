@@ -136,8 +136,14 @@ def gate_style() -> str:
 
 
 def page_fragment_js(export_id: str, arc_js: str, page_no: int, fragment_html: str) -> str:
-    payload = {"page": int(page_no), "src": str(arc_js or ""), "fragmentLength": len(str(fragment_html or ""))}
-    return "<script>window.__WCE_PAGE__=" + json.dumps(payload, separators=(",", ":")) + ";</script>\n"
+    fragment = str(fragment_html or "")
+    payload = {"page": int(page_no), "src": str(arc_js or ""), "fragmentLength": len(fragment)}
+    escaped = json.dumps(fragment, ensure_ascii=False).replace("</", "<\\/")
+    return (
+        "<script>window.__WCE_PAGE__=" + json.dumps(payload, separators=(",", ":")) + ";"
+        "window.__WCE_PAGE_LOADED__=" + str(int(page_no)) + ";"
+        "window.__WCE_FRAGMENT__=" + escaped + ";</script>\n"
+    )
 
 
 def runtime_js() -> str:
@@ -148,11 +154,176 @@ def runtime_js() -> str:
     )
 
 
+def folder_runtime_js() -> str:
+    """Folder 模式共享会话目录的纯前端运行时（clean-room 复刻）。
+
+    不依赖原生加密 runtime：页面正文是静态 HTML，这里只负责按公共
+    `chat-sessions.js` 目录刷新左侧会话列表，并标记 folder 模式。
+    """
+    return r"""
+(function(){
+  try {
+    document.documentElement.setAttribute('data-wce-folder-mode', '1')
+    document.documentElement.setAttribute('data-wce-integrity-ok', '1')
+    window.__WCE_VERIFY_FRAGMENT__ = () => true
+  } catch {}
+  const wceFolderRuntimeSrc = (() => {
+    try {
+      const currentSrc = String((document.currentScript && document.currentScript.src) || '')
+      if (currentSrc) return currentSrc
+      const scripts = Array.from(document.querySelectorAll('script[src]'))
+      const runtimeScript = scripts.find((element) => {
+        const src = String((element && element.src) || '')
+        return /(^|\/)chat-export\.js(?:[?#].*)?$/.test(src)
+      })
+      return String((runtimeScript && runtimeScript.src) || '')
+    } catch {
+      return ''
+    }
+  })()
+
+  async function loadFolderSessionCatalog() {
+    const ready = window.__WCE_FOLDER_SESSIONS__
+    if (ready && Array.isArray(ready.items)) return true
+    if (!wceFolderRuntimeSrc) return false
+
+    return await new Promise((resolve) => {
+      let settled = false
+      const finish = (value) => {
+        if (settled) return
+        settled = true
+        resolve(Boolean(value))
+      }
+      let script = document.querySelector('script[data-wce-folder-sessions="1"]')
+      if (!script) {
+        script = document.createElement('script')
+        script.defer = true
+        script.setAttribute('data-wce-folder-sessions', '1')
+        try {
+          script.src = new URL('chat-sessions.js', wceFolderRuntimeSrc).href
+        } catch {
+          finish(false)
+          return
+        }
+        document.head.appendChild(script)
+      }
+      if (window.__WCE_FOLDER_SESSIONS__ && Array.isArray(window.__WCE_FOLDER_SESSIONS__.items)) {
+        finish(true)
+        return
+      }
+      script.addEventListener('load', () => finish(
+        window.__WCE_FOLDER_SESSIONS__ && Array.isArray(window.__WCE_FOLDER_SESSIONS__.items)
+      ), { once: true })
+      script.addEventListener('error', () => finish(false), { once: true })
+      window.setTimeout(() => finish(false), 3000)
+    })
+  }
+
+  function syncFolderSessionCatalog() {
+    const catalog = window.__WCE_FOLDER_SESSIONS__
+    const container = document.querySelector('[data-wce-session-list="1"]')
+    if (!catalog || !Array.isArray(catalog.items) || !container || !wceFolderRuntimeSrc) return
+
+    let exportRoot
+    try {
+      exportRoot = new URL('../', wceFolderRuntimeSrc)
+    } catch {
+      return
+    }
+    const currentPath = (() => {
+      try { return decodeURIComponent(window.location.pathname || '').replace(/\\/g, '/') }
+      catch { return String(window.location.pathname || '').replace(/\\/g, '/') }
+    })()
+    const fragment = document.createDocumentFragment()
+
+    for (const rawItem of catalog.items) {
+      const convDir = String((rawItem && rawItem.convDir) || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+      if (!convDir) continue
+      const displayName = String((rawItem && rawItem.displayName) || '').trim() || '会话'
+      const username = String((rawItem && rawItem.username) || '').trim()
+      const avatarPath = String((rawItem && rawItem.avatarPath) || '').trim().replace(/\\/g, '/').replace(/^\/+/, '')
+      const lastTimeText = String((rawItem && rawItem.lastTimeText) || '').trim()
+      const previewText = String((rawItem && rawItem.previewText) || '').trim()
+      const messageSuffix = `/${convDir}/messages.html`
+      const active = currentPath.endsWith(messageSuffix)
+
+      const link = document.createElement('a')
+      link.href = new URL(`${convDir}/messages.html`, exportRoot).href
+      link.className = 'px-3 cursor-pointer transition-colors duration-150 border-b border-gray-100 h-[calc(80px/var(--dpr))] flex items-center '
+        + (active ? 'bg-[#DEDEDE]' : 'hover:bg-[#F5F5F5]')
+      link.setAttribute('data-wce-session-item', '1')
+      link.setAttribute('data-wce-session-name', displayName)
+      link.setAttribute('data-wce-session-username', username)
+      if (active) link.setAttribute('aria-current', 'page')
+
+      const avatarWrap = document.createElement('div')
+      avatarWrap.className = 'relative'
+      const avatarBox = document.createElement('div')
+      avatarBox.className = 'w-[calc(45px/var(--dpr))] h-[calc(45px/var(--dpr))] rounded-md overflow-hidden bg-gray-300'
+      if (avatarPath) {
+        const image = document.createElement('img')
+        image.src = new URL(avatarPath, exportRoot).href
+        image.alt = displayName
+        image.className = 'w-full h-full object-cover'
+        image.referrerPolicy = 'no-referrer'
+        avatarBox.appendChild(image)
+      } else {
+        const fallback = document.createElement('div')
+        fallback.className = 'w-full h-full flex items-center justify-center text-white text-xs font-bold'
+        fallback.style.backgroundColor = '#4B5563'
+        fallback.textContent = (displayName.slice(0, 1).trim() || '?')
+        avatarBox.appendChild(fallback)
+      }
+      avatarWrap.appendChild(avatarBox)
+      link.appendChild(avatarWrap)
+
+      const content = document.createElement('div')
+      content.className = 'flex-1 min-w-0 ml-3'
+      const heading = document.createElement('div')
+      heading.className = 'flex items-center justify-between'
+      const title = document.createElement('h3')
+      title.className = 'text-sm font-medium text-gray-900 truncate'
+      title.textContent = displayName
+      heading.appendChild(title)
+      const timeWrap = document.createElement('div')
+      timeWrap.className = 'flex items-center flex-shrink-0 ml-2'
+      const time = document.createElement('span')
+      time.className = 'text-xs text-gray-500'
+      time.textContent = lastTimeText
+      timeWrap.appendChild(time)
+      heading.appendChild(timeWrap)
+      content.appendChild(heading)
+      const preview = document.createElement('p')
+      preview.className = 'text-xs text-gray-500 truncate mt-0.5 leading-tight'
+      preview.textContent = previewText
+      content.appendChild(preview)
+      link.appendChild(content)
+      fragment.appendChild(link)
+    }
+
+    container.replaceChildren(fragment)
+    container.setAttribute('data-wce-session-catalog', '1')
+  }
+
+  document.addEventListener('DOMContentLoaded', async () => {
+    try {
+      await loadFolderSessionCatalog()
+      syncFolderSessionCatalog()
+    } catch {}
+  })
+})();
+"""
+
+
 def export_css(kind: str = "") -> str:
     """原厂由 pyd 提供额外导出样式；clean-room 用前端自带 CSS，这里只留占位。"""
-    if str(kind or "").strip() == "sns":
-        return (Path(__file__).with_name("resources") / "sns.css").read_text(encoding="utf-8")
-    return f"/* wce-clean-room export css: {str(kind or '').strip() or 'chat'} */\n"
+    kind_key = str(kind or "").strip()
+    css_name = {"sns": "sns.css", "chat": "chat.css"}.get(kind_key)
+    if css_name is not None:
+        css_path = Path(__file__).with_name("resources") / css_name
+        if css_path.exists():
+            return css_path.read_text(encoding="utf-8")
+    return f"/* wce-clean-room export css: {kind_key or 'chat'} */\n"
 
 
 __all__ = [

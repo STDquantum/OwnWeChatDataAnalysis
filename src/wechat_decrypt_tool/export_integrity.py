@@ -279,15 +279,20 @@ def _write_native_zip_sidecars(
     sealed: dict[str, Any],
     *,
     manifest_path: str,
+    signature_path: str | None = None,
 ) -> None:
     envelope = sealed.get("nativeEnvelope")
     if not isinstance(envelope, (bytes, bytearray, memoryview)):
         return
     native_manifest_path, native_signature_path = _native_zip_sidecar_paths(manifest_path)
-    writer.writestr(native_manifest_path, str(sealed.get("nativeManifestCanonical") or ""))
-    writer.writestr(native_signature_path, bytes(envelope))
-    sealed["nativeManifestPath"] = native_manifest_path
-    sealed["nativeSignaturePath"] = native_signature_path
+    norm_manifest = _arcname(manifest_path)
+    norm_signature = _arcname(signature_path) if signature_path else None
+    if native_manifest_path != norm_manifest:
+        writer.writestr(native_manifest_path, str(sealed.get("nativeManifestCanonical") or ""))
+        sealed["nativeManifestPath"] = native_manifest_path
+    if native_signature_path != norm_signature:
+        writer.writestr(native_signature_path, bytes(envelope))
+        sealed["nativeSignaturePath"] = native_signature_path
 
 
 class IntegrityZipWriter:
@@ -340,8 +345,25 @@ def write_zip_integrity_sidecars(
     sealed = seal_entries(export_id, writer.integrity_entries(), html_assets=assets)
     writer.writestr(assets["manifestPath"], str(sealed.get("manifestJson") or sealed.get("manifestCanonical") or ""))
     writer.writestr(assets["signaturePath"], str(sealed.get("signature") or "") + "\n")
-    _write_native_zip_sidecars(writer, sealed, manifest_path=assets["manifestPath"])
+    _write_native_zip_sidecars(writer, sealed, manifest_path=assets["manifestPath"], signature_path=assets["signaturePath"])
     return sealed
+
+
+def _seal_bundle_payload(sealed: dict[str, Any]) -> str:
+    """Native builds embed an encrypted page-decrypt bundle; clean-room has none.
+
+    Fall back to the deterministic seal metadata so the integrity sidecar stays
+    a non-empty, inspectable artifact.
+    """
+    bundle = str(sealed.get("bundle") or "").strip()
+    if bundle:
+        return bundle
+    payload = {
+        key: sealed.get(key)
+        for key in ("sealFormat", "signature", "manifestSha256")
+        if sealed.get(key) is not None
+    }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
 def write_active_html_zip_integrity(
@@ -355,8 +377,13 @@ def write_active_html_zip_integrity(
         str(sealed.get("manifestJson") or sealed.get("manifestCanonical") or ""),
     )
     writer.writestr(assets["signaturePath"], str(sealed.get("signature") or "") + "\n")
-    writer.writestr(assets["integrityPath"], str(sealed.get("bundle") or ""))
-    _write_native_zip_sidecars(writer, sealed, manifest_path=assets["manifestPath"])
+    writer.writestr(assets["integrityPath"], _seal_bundle_payload(sealed))
+    _write_native_zip_sidecars(
+        writer,
+        sealed,
+        manifest_path=assets["manifestPath"],
+        signature_path=assets["signaturePath"],
+    )
     return sealed
 
 
@@ -481,7 +508,7 @@ def write_protected_html_file(path: Path, document: str, export_id: str) -> tupl
     try:
         target.write_text(protected, encoding="utf-8", newline="\n")
         sealed = seal_entries(export_id, [native_file_entry(target, target.name)], html_assets=assets)
-        integrity_path.write_text(str(sealed.get("bundle") or ""), encoding="utf-8", newline="\n")
+        integrity_path.write_text(_seal_bundle_payload(sealed), encoding="utf-8", newline="\n")
         manifest_path.write_text(
             str(sealed.get("manifestJson") or sealed.get("manifestCanonical") or ""),
             encoding="utf-8",

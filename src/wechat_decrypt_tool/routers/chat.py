@@ -12,11 +12,10 @@ from typing import Any, Optional
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import StreamingResponse
 from ..account_identity import (
     canonical_account_name,
     is_internal_account_directory_name,
-    resolve_account_native_wxid as _wcdb_resolve_account_native_wxid,
+    resolve_account_native_wxid,
     resolve_account_self_rowid,
     resolve_account_self_username,
 )
@@ -77,13 +76,6 @@ from ..chat_helpers import (
 )
 from ..media_helpers import _resolve_account_db_storage_dir, _try_find_decrypted_resource
 from ..app_paths import get_output_dir
-from ..chat_realtime_reader import (
-    fetch_daily_counts_via_exec as _shared_fetch_realtime_daily_counts_via_exec,
-    fetch_anchor_via_exec as _shared_fetch_realtime_anchor_via_exec,
-    fetch_context_via_exec as _shared_fetch_realtime_context_via_exec,
-    fetch_rows_via_cursor as _shared_fetch_realtime_rows_via_cursor,
-    fetch_rows_via_exec as _shared_fetch_realtime_rows_via_exec,
-)
 from ..database_filters import list_countable_database_names
 from ..key_store import remove_account_family_keys_from_store
 from ..path_fix import PathFixRoute
@@ -94,25 +86,9 @@ from ..session_last_message import (
     load_session_last_messages,
     load_snapshot_last_message_meta,
 )
-from ..sns_realtime_autosync import SNS_REALTIME_AUTOSYNC
 from ..sqlite_diagnostics import collect_sqlite_diagnostics, format_sqlite_diagnostics
 from ..source_fallback import build_source_fallback_meta
 from .chat_contacts import _load_enterprise_contact_info
-from ..wcdb_realtime import (
-    WCDBRealtimeError,
-    WCDB_REALTIME,
-    close_message_cursor as _wcdb_close_message_cursor,
-    exec_query as _wcdb_exec_query,
-    fetch_message_batch as _wcdb_fetch_message_batch,
-    get_avatar_urls as _wcdb_get_avatar_urls,
-    get_contact as _wcdb_get_contact,
-    get_display_names as _wcdb_get_display_names,
-    get_group_members as _wcdb_get_group_members,
-    get_group_nicknames as _wcdb_get_group_nicknames,
-    get_messages as _wcdb_get_messages,
-    get_sessions as _wcdb_get_sessions,
-    open_message_cursor as _wcdb_open_message_cursor,
-)
 
 logger = get_logger(__name__)
 
@@ -123,47 +99,6 @@ router = APIRouter(route_class=PathFixRoute)
 _ACCOUNT_DELETE_LOCK = threading.Lock()
 _REALTIME_SYNC_MU = threading.Lock()
 _REALTIME_SYNC_LOCKS: dict[tuple[str, str], threading.Lock] = {}
-_REALTIME_SYNC_ALL_LOCKS: dict[str, threading.Lock] = {}
-_REALTIME_STATUS_PROBE_WAIT_SECONDS = 5.25
-_REALTIME_STATUS_PROBE_TASKS: set[asyncio.Task[Any]] = set()
-
-
-def _track_realtime_status_probe(task: asyncio.Task[Any]) -> None:
-    """Keep a timed-out to_thread task alive and consume its eventual result."""
-
-    _REALTIME_STATUS_PROBE_TASKS.add(task)
-
-    def _done(done_task: asyncio.Task[Any]) -> None:
-        _REALTIME_STATUS_PROBE_TASKS.discard(done_task)
-        try:
-            done_task.result()
-        except asyncio.CancelledError:
-            pass
-        except Exception as exc:
-            logger.info("[realtime] background status probe finished with error: %s", exc)
-
-    task.add_done_callback(_done)
-
-
-async def _await_realtime_status_worker(
-    func,
-    /,
-    *args,
-    wait_timeout: float,
-    **kwargs,
-):
-    if wait_timeout <= 0:
-        raise asyncio.TimeoutError
-
-    task = asyncio.create_task(asyncio.to_thread(func, *args, **kwargs))
-    try:
-        return await asyncio.wait_for(asyncio.shield(task), timeout=wait_timeout)
-    except asyncio.TimeoutError:
-        _track_realtime_status_probe(task)
-        raise
-    except asyncio.CancelledError:
-        _track_realtime_status_probe(task)
-        raise
 
 
 def _is_hex_md5(value: Any) -> bool:
@@ -317,92 +252,6 @@ def _best_effort_upsert_output_name2id_rows(
     return True
 
 
-def _sync_output_name2id_from_live(
-    conn: sqlite3.Connection,
-    *,
-    rt_conn: Any,
-    msg_db_path_real: Path,
-) -> dict[str, Any]:
-    if not _ensure_output_name2id_table(conn):
-        return {"status": "missing_local_table", "rows": 0}
-
-    local_row = conn.execute("SELECT COUNT(1) AS c, COALESCE(MAX(rowid), 0) AS mx FROM Name2Id").fetchone()
-    try:
-        local_count = int((local_row["c"] if isinstance(local_row, sqlite3.Row) else local_row[0]) or 0)
-    except Exception:
-        local_count = 0
-    try:
-        local_max = int((local_row["mx"] if isinstance(local_row, sqlite3.Row) else local_row[1]) or 0)
-    except Exception:
-        local_max = 0
-
-    sql_stats = "SELECT COUNT(1) AS c, COALESCE(MAX(rowid), 0) AS mx FROM Name2Id"
-    with rt_conn.lock:
-        live_stats_rows = _wcdb_exec_query(rt_conn.handle, kind="message", path=str(msg_db_path_real), sql=sql_stats)
-
-    live_stats = live_stats_rows[0] if live_stats_rows and isinstance(live_stats_rows[0], dict) else {}
-    try:
-        live_count = int(_pick_case_insensitive_value(live_stats, "c", "count") or 0)
-    except Exception:
-        live_count = 0
-    try:
-        live_max = int(_pick_case_insensitive_value(live_stats, "mx", "max_rowid", "max") or 0)
-    except Exception:
-        live_max = 0
-
-    if local_count == live_count and local_max == live_max:
-        return {
-            "status": "up_to_date",
-            "rows": int(local_count),
-            "localCount": int(local_count),
-            "liveCount": int(live_count),
-            "localMax": int(local_max),
-            "liveMax": int(live_max),
-        }
-
-    sql_rows = "SELECT rowid AS rowid, user_name AS user_name, COALESCE(is_session, 1) AS is_session FROM Name2Id ORDER BY rowid ASC"
-    with rt_conn.lock:
-        live_rows = _wcdb_exec_query(rt_conn.handle, kind="message", path=str(msg_db_path_real), sql=sql_rows)
-
-    values: list[tuple[int, str, int]] = []
-    seen_rowids: set[int] = set()
-    for item in live_rows:
-        if not isinstance(item, dict):
-            continue
-        try:
-            rid = int(_pick_case_insensitive_value(item, "rowid") or 0)
-        except Exception:
-            rid = 0
-        username = str(_pick_case_insensitive_value(item, "user_name", "username") or "").strip()
-        try:
-            is_session = int(_pick_case_insensitive_value(item, "is_session") or 0)
-        except Exception:
-            is_session = 0
-        if rid <= 0 or not username or rid in seen_rowids:
-            continue
-        seen_rowids.add(rid)
-        values.append((rid, username, is_session))
-
-    if live_count > 0 and not values:
-        raise ValueError("Live Name2Id rows could not be decoded.")
-
-    conn.execute("DELETE FROM Name2Id")
-    if values:
-        conn.executemany(
-            "INSERT INTO Name2Id(rowid, user_name, is_session) VALUES (?, ?, ?)",
-            values,
-        )
-    conn.commit()
-    return {
-        "status": "refreshed",
-        "rows": int(len(values)),
-        "localCount": int(local_count),
-        "liveCount": int(live_count),
-        "localMax": int(local_max),
-        "liveMax": int(live_max),
-    }
-
-
 def _avatar_url_unified(
     *,
     account_dir: Path,
@@ -416,129 +265,31 @@ def _avatar_url_unified(
     return _build_avatar_url(str(account_dir.name or ""), u)
 
 
-def _load_group_nickname_map_from_wcdb(
-    *,
-    account_dir: Path,
-    chatroom_id: str,
-    sender_usernames: list[str],
-    rt_conn=None,
-) -> dict[str, str]:
-    chatroom = str(chatroom_id or "").strip()
-    if not chatroom.endswith("@chatroom"):
-        return {}
-    if account_prefers_decrypted_snapshot(account_dir):
-        return {}
-
-    targets = list(dict.fromkeys([str(x or "").strip() for x in sender_usernames if str(x or "").strip()]))
-    if not targets:
-        return {}
-
-    try:
-        wcdb_conn = rt_conn or WCDB_REALTIME.ensure_connected(account_dir)
-    except Exception:
-        return {}
-
-    target_set = set(targets)
-    out: dict[str, str] = {}
-
-    try:
-        with wcdb_conn.lock:
-            nickname_map = _wcdb_get_group_nicknames(wcdb_conn.handle, chatroom)
-        for username, nickname in (nickname_map or {}).items():
-            su = str(username or "").strip()
-            nn = str(nickname or "").strip()
-            if su and nn and su in target_set:
-                out[su] = nn
-    except Exception:
-        pass
-
-    unresolved = [u for u in targets if u not in out]
-    if not unresolved:
-        return out
-
-    try:
-        with wcdb_conn.lock:
-            members = _wcdb_get_group_members(wcdb_conn.handle, chatroom)
-    except Exception:
-        return out
-
-    if not members:
-        return out
-
-    unresolved_set = set(unresolved)
-    for member in members:
-        try:
-            username = str(member.get("username") or "").strip()
-        except Exception:
-            username = ""
-        if (not username) or (username not in unresolved_set):
-            continue
-
-        nickname = ""
-        for key in ("nickname", "displayName", "remark", "originalName"):
-            try:
-                candidate = str(member.get(key) or "").strip()
-            except Exception:
-                candidate = ""
-            if candidate:
-                nickname = candidate
-                break
-        if nickname:
-            out[username] = nickname
-
-    return out
-
-
 def _load_group_nickname_map(
     *,
     account_dir: Path,
     contact_db_path: Path,
     chatroom_id: str,
     sender_usernames: list[str],
-    rt_conn=None,
     allow_native_fallback: bool = True,
 ) -> dict[str, str]:
-    """Resolve group member nickname (group card) via WCDB and contact.db ext_buffer (best-effort)."""
+    """Resolve group member nickname (group card) via contact.db ext_buffer (best-effort)."""
 
-    contact_map: dict[str, str] = {}
     try:
-        contact_map = _load_group_nickname_map_from_contact_db(
+        return _load_group_nickname_map_from_contact_db(
             contact_db_path,
             chatroom_id,
             sender_usernames,
         )
     except Exception:
-        contact_map = {}
-
-    targets = list(dict.fromkeys(str(value or "").strip() for value in sender_usernames if str(value or "").strip()))
-    unresolved = [username for username in targets if username not in contact_map]
-    wcdb_map: dict[str, str] = {}
-    if unresolved and allow_native_fallback:
-        try:
-            wcdb_map = _load_group_nickname_map_from_wcdb(
-                account_dir=account_dir,
-                chatroom_id=chatroom_id,
-                sender_usernames=unresolved,
-                rt_conn=rt_conn,
-            )
-        except Exception:
-            wcdb_map = {}
-
-    if not contact_map and not wcdb_map:
         return {}
-
-    # Merge: WCDB wins (newer DLLs may provide higher-quality group nicknames).
-    merged: dict[str, str] = {}
-    merged.update(contact_map)
-    merged.update(wcdb_map)
-    return merged
 
 
 def _resolve_sender_display_name(
     *,
     sender_username: str,
     sender_contact_rows: dict[str, sqlite3.Row],
-    wcdb_display_names: dict[str, str],
+    fallback_display_names: dict[str, str],
     group_nicknames: Optional[dict[str, str]] = None,
 ) -> str:
     su = str(sender_username or "").strip()
@@ -552,7 +303,7 @@ def _resolve_sender_display_name(
     row = sender_contact_rows.get(su)
     display_name = _pick_display_name(row, su)
     if display_name == su:
-        wd = str(wcdb_display_names.get(su) or "").strip()
+        wd = str(fallback_display_names.get(su) or "").strip()
         if wd and wd != su:
             display_name = wd
     return display_name
@@ -563,7 +314,7 @@ def _resolve_system_message_display_name(
     sender_username: str,
     fallback_display_name: str,
     sender_contact_rows: dict[str, sqlite3.Row],
-    wcdb_display_names: dict[str, str],
+    fallback_display_names: dict[str, str],
 ) -> str:
     su = str(sender_username or "").strip()
     fallback = str(fallback_display_name or "").strip()
@@ -578,7 +329,7 @@ def _resolve_system_message_display_name(
     if fallback and fallback != su:
         return fallback
 
-    wd = str(wcdb_display_names.get(su) or "").strip()
+    wd = str(fallback_display_names.get(su) or "").strip()
     if wd and wd != su:
         return wd
 
@@ -589,7 +340,7 @@ def _postprocess_special_message_content(
     *,
     message: dict[str, Any],
     sender_contact_rows: dict[str, sqlite3.Row],
-    wcdb_display_names: dict[str, str],
+    fallback_display_names: dict[str, str],
 ) -> None:
     raw = str(message.get("_rawText") or "")
     if not raw:
@@ -606,7 +357,7 @@ def _postprocess_special_message_content(
                 sender_username=sender_username,
                 fallback_display_name=fallback_display_name,
                 sender_contact_rows=sender_contact_rows,
-                wcdb_display_names=wcdb_display_names,
+                fallback_display_names=fallback_display_names,
             ),
         )
 
@@ -629,7 +380,7 @@ def _decode_msg_source(value: Any) -> str:
 
     In recent PC WeChat message DBs this field is often a zstd-compressed
     `<msgsource>...</msgsource>` XML payload. Reuse the message-content decoder
-    so live WCDB hex/base64/raw-blob representations are handled consistently.
+    so live database hex/base64/raw-blob representations are handled consistently.
     """
 
     try:
@@ -657,26 +408,6 @@ def _extract_at_usernames_from_source(value: Any) -> list[str]:
     return out
 
 
-def _realtime_sync_lock(account: str, username: str) -> threading.Lock:
-    key = (str(account or "").strip(), str(username or "").strip())
-    with _REALTIME_SYNC_MU:
-        lock = _REALTIME_SYNC_LOCKS.get(key)
-        if lock is None:
-            lock = threading.Lock()
-            _REALTIME_SYNC_LOCKS[key] = lock
-        return lock
-
-
-def _realtime_sync_all_lock(account: str) -> threading.Lock:
-    key = str(account or "").strip()
-    with _REALTIME_SYNC_MU:
-        lock = _REALTIME_SYNC_ALL_LOCKS.get(key)
-        if lock is None:
-            lock = threading.Lock()
-            _REALTIME_SYNC_ALL_LOCKS[key] = lock
-        return lock
-
-
 def _normalize_chat_source(value: Optional[str]) -> str:
     v = str(value or "").strip().lower()
     if not v:
@@ -690,26 +421,17 @@ def _normalize_chat_source(value: Optional[str]) -> str:
     raise HTTPException(status_code=400, detail="Invalid source, use 'auto', 'decrypted' or 'realtime'.")
 
 
-def _is_chat_realtime_available(account_dir: Path) -> bool:
-    """Best-effort capability check for reading the live WeChat WCDB store."""
-
-    try:
-        info = WCDB_REALTIME.get_status(account_dir)
-    except Exception:
-        return False
-    return bool(info.get("dll_present") and info.get("key_present") and info.get("db_storage_dir"))
-
-
 def _resolve_chat_source_for_account(source_norm: str, account_dir: Path) -> str:
-    """Resolve `source=auto` to the direct WCDB reader.
+    """Resolve `source=auto` to the active decrypted snapshot.
 
-    Legacy decrypted SQLite is now opt-in via `source=decrypted`; this avoids silently
-    showing stale output/databases snapshots when direct mode is misconfigured.
+    Under clean-room the snapshot is the default source; `source=decrypted`
+    forces the local snapshot explicitly, avoiding silently showing stale
+    output when the requested source is misconfigured.
     """
 
     if os.environ.get("WCE_FREE_BACKEND") == "1":
         # clean-room 模式没有 native core：行查询统一读已解密库（实时增量由
-        # wce_free 的 WAL 贴页线程写回同一份明文库），不要再打 WCDB 连接。
+        # wce_free 的 WAL 贴页线程写回同一份明文库），不再发起原生连接。
         return "decrypted"
     if source_norm == "auto" and account_prefers_decrypted_snapshot(account_dir):
         return "decrypted"
@@ -726,12 +448,6 @@ def _chat_source_fallback_meta(
     reason: Any = "",
 ) -> dict[str, Any]:
     retry_after_seconds = 0
-    if str(reason or "").strip():
-        try:
-            failure = WCDB_REALTIME.get_recent_failure(account_dir.name)
-            retry_after_seconds = int(failure.get("retry_after_seconds") or 0)
-        except Exception:
-            retry_after_seconds = 0
     return build_source_fallback_meta(
         requested_source=requested_source,
         active_source=active_source,
@@ -740,28 +456,11 @@ def _chat_source_fallback_meta(
     )
 
 
-def _decrypted_sessions_available(account_dir: Path) -> bool:
-    try:
-        return (Path(account_dir) / "session.db").is_file()
-    except Exception:
-        return False
-
-
 def _decrypted_messages_available(account_dir: Path) -> bool:
     try:
         return bool(_iter_message_db_paths(Path(account_dir)))
     except Exception:
         return False
-
-
-def _realtime_message_table_name(username: str) -> str:
-    import hashlib
-
-    return f"msg_{hashlib.md5(str(username or '').strip().encode('utf-8')).hexdigest()}"
-
-
-def _realtime_message_db_path(account_dir: Path) -> Path:
-    return Path(f"realtime_{account_dir.name}.db")
 
 
 def _lookup_contact_alias(
@@ -791,66 +490,9 @@ def _lookup_contact_alias(
     return alias
 
 
-def _scan_db_storage_mtime_ns(db_storage_dir: Path, *, scope: str = "all") -> int:
-    try:
-        base = str(db_storage_dir)
-    except Exception:
-        return 0
-
-    scope_norm = "chat" if str(scope or "").strip().lower() == "chat" else "all"
-    chat_only = scope_norm == "chat"
-    allowed_buckets = {"message", "session"} if chat_only else {
-        "message",
-        "session",
-        "contact",
-        "head_image",
-        "bizchat",
-        "sns",
-        "general",
-        "favorite",
-    }
-    max_ns = 0
-    try:
-        for root, dirs, files in os.walk(base):
-            if root == base:
-                dirs[:] = [d for d in dirs if str(d or "").lower() in allowed_buckets]
-
-            for fn in files:
-                name = str(fn or "").lower()
-                # WAL and database mtimes represent writes. SHM can change when this app
-                # merely reads a database and must not trigger a self-refresh loop.
-                if not name.endswith((".db", ".db-wal")):
-                    continue
-                if (not chat_only) and not (
-                    ("message" in name)
-                    or ("session" in name)
-                    or ("contact" in name)
-                    or ("name2id" in name)
-                    or ("head_image" in name)
-                    or ("general" in name)
-                    or ("favorite" in name)
-                    or ("sns" in name)
-                ):
-                    continue
-
-                try:
-                    st = os.stat(os.path.join(root, fn))
-                    m_ns = int(getattr(st, "st_mtime_ns", 0) or 0)
-                    if m_ns <= 0:
-                        m_ns = int(float(getattr(st, "st_mtime", 0.0) or 0.0) * 1_000_000_000)
-                    if m_ns > max_ns:
-                        max_ns = m_ns
-                except Exception:
-                    continue
-    except Exception:
-        return 0
-
-    return max_ns
-
-
 @router.get("/api/chat/realtime/status", summary="实时模式状态")
 async def get_chat_realtime_status(account: Optional[str] = None):
-    """检查实时模式前置条件，并实际打开 WCDB 账号连接。"""
+    """检查实时增量服务前置条件与快照偏好状态。"""
     account_dir = _resolve_account_dir(account)
     if os.environ.get("WCE_FREE_BACKEND") == "1":
         from ..wce_free_realtime_service import ensure_engine
@@ -891,180 +533,20 @@ async def get_chat_realtime_status(account: Optional[str] = None):
                 "error": "",
             },
         }
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + _REALTIME_STATUS_PROBE_WAIT_SECONDS
-
-    def remaining_seconds() -> float:
-        return max(0.0, deadline - loop.time())
-
-    probe_attempted = False
-    probe_error = ""
-    try:
-        info = await _await_realtime_status_worker(
-            WCDB_REALTIME.get_status,
-            account_dir,
-            wait_timeout=remaining_seconds(),
-        )
-    except asyncio.TimeoutError:
-        info = {"account": account_dir.name}
-        probe_error = (
-            "WCDB realtime status inspection timed out after "
-            f"{_REALTIME_STATUS_PROBE_WAIT_SECONDS:g}s."
-        )
-
-    prerequisites_ready = bool(
-        not probe_error
-        and info.get("dll_present")
-        and info.get("key_present")
-        and info.get("db_storage_dir")
-        and info.get("session_db_path")
-    )
-
-    if prerequisites_ready:
-        probe_attempted = True
-        connection_timeout = min(5.0, remaining_seconds())
-        try:
-            await _await_realtime_status_worker(
-                WCDB_REALTIME.ensure_connected,
-                account_dir,
-                wait_timeout=remaining_seconds(),
-                timeout=connection_timeout,
-            )
-        except asyncio.TimeoutError:
-            probe_error = (
-                "WCDB realtime connection probe timed out after "
-                f"{_REALTIME_STATUS_PROBE_WAIT_SECONDS:g}s."
-            )
-        except Exception as exc:
-            probe_error = str(exc or "WCDB realtime connection failed.").strip()
-        refresh_timeout = remaining_seconds()
-        if refresh_timeout > 0:
-            try:
-                info = await _await_realtime_status_worker(
-                    WCDB_REALTIME.get_status,
-                    account_dir,
-                    wait_timeout=refresh_timeout,
-                )
-            except asyncio.TimeoutError:
-                if not probe_error:
-                    probe_error = (
-                        "WCDB realtime status refresh timed out after "
-                        f"{_REALTIME_STATUS_PROBE_WAIT_SECONDS:g}s."
-                    )
-        elif not probe_error:
-            probe_error = (
-                "WCDB realtime status refresh timed out after "
-                f"{_REALTIME_STATUS_PROBE_WAIT_SECONDS:g}s."
-            )
-
-    info = dict(info or {})
-    probe_succeeded = bool(probe_attempted and not probe_error and info.get("connected"))
-    info["probe_attempted"] = probe_attempted
-    info["probe_succeeded"] = probe_succeeded
-    info["probe_error"] = probe_error
-    if probe_error and not str(info.get("error") or "").strip():
-        info["error"] = probe_error
-
     return {
         "status": "success",
         "account": account_dir.name,
-        "available": probe_succeeded,
-        "realtime": info,
-    }
-
-
-@router.get("/api/chat/realtime/stream", summary="实时模式数据库变更事件（SSE）")
-async def stream_chat_realtime_events(
-    request: Request,
-    account: Optional[str] = None,
-    interval_ms: int = 500,
-    scope: str = "all",
-):
-    """监听 db_storage 目录的变更，通过 SSE 推送事件（用于前端触发增量刷新）。"""
-    if interval_ms < 100:
-        interval_ms = 100
-    if interval_ms > 5000:
-        interval_ms = 5000
-
-    account_dir = _resolve_account_dir(account)
-    info = WCDB_REALTIME.get_status(account_dir)
-    db_storage_dir = Path(str(info.get("db_storage_dir") or "").strip())
-    if not db_storage_dir.exists() or not db_storage_dir.is_dir():
-        raise HTTPException(status_code=400, detail="db_storage directory not found for this account.")
-
-    scope_norm = "chat" if str(scope or "").strip().lower() == "chat" else "all"
-    logger.info(
-        "[realtime] SSE stream open account=%s scope=%s interval_ms=%s db_storage=%s",
-        account_dir.name,
-        scope_norm,
-        int(interval_ms),
-        str(db_storage_dir),
-    )
-
-    async def gen():
-        try:
-            last_mtime_ns = await asyncio.to_thread(
-                _scan_db_storage_mtime_ns,
-                db_storage_dir,
-                scope=scope_norm,
-            )
-        except Exception:
-            last_mtime_ns = 0
-        last_heartbeat = 0.0
-
-        # initial snapshot
-        initial = {
-            "type": "ready",
+        "available": False,
+        "realtime": {
             "account": account_dir.name,
-            "dbStorageDir": str(db_storage_dir),
-            "scope": scope_norm,
-            "mtimeNs": int(last_mtime_ns),
-            "ts": int(time.time() * 1000),
-        }
-        yield f"data: {json.dumps(initial, ensure_ascii=False)}\n\n"
-
-        try:
-            while True:
-                if await request.is_disconnected():
-                    break
-
-                # Avoid blocking the event loop on a potentially large directory walk.
-                scan_t0 = time.perf_counter()
-                try:
-                    mtime_ns = await asyncio.to_thread(
-                        _scan_db_storage_mtime_ns,
-                        db_storage_dir,
-                        scope=scope_norm,
-                    )
-                except Exception:
-                    mtime_ns = 0
-                scan_ms = (time.perf_counter() - scan_t0) * 1000.0
-                if scan_ms > 1000:
-                    logger.warning("[realtime] SSE scan slow account=%s ms=%.1f", account_dir.name, scan_ms)
-
-                if mtime_ns and mtime_ns != last_mtime_ns:
-                    last_mtime_ns = mtime_ns
-                    payload = {
-                        "type": "change",
-                        "account": account_dir.name,
-                        "scope": scope_norm,
-                        "mtimeNs": int(mtime_ns),
-                        "ts": int(time.time() * 1000),
-                    }
-                    logger.info("[realtime] SSE change account=%s mtime_ns=%s", account_dir.name, int(mtime_ns))
-                    yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
-
-                now = time.time()
-                if now - last_heartbeat > 15:
-                    last_heartbeat = now
-                    yield ": ping\n\n"
-
-                await asyncio.sleep(interval_ms / 1000.0)
-        finally:
-            logger.info("[realtime] SSE stream closed account=%s", account_dir.name)
-
-    headers = {"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"}
-    return StreamingResponse(gen(), media_type="text/event-stream", headers=headers)
+            "snapshot_preferred": account_prefers_decrypted_snapshot(account_dir),
+            "connected": False,
+            "probe_attempted": False,
+            "probe_succeeded": False,
+            "probe_error": "",
+            "error": "",
+        },
+    }
 
 
 def _resolve_decrypted_message_table(account_dir: Path, username: str) -> Optional[tuple[Path, str]]:
@@ -1150,8 +632,8 @@ def _ensure_decrypted_message_table(account_dir: Path, username: str) -> tuple[P
     """Ensure the decrypted sqlite has a Msg_<md5(username)> table for this conversation.
 
     Why:
-    - The decrypted snapshot can miss newly created sessions, so WCDB realtime can show messages
-      while the decrypted message_*.db has no table -> `/api/chat/messages` returns empty.
+    - The decrypted snapshot can miss newly created sessions, so the realtime feed can show
+      messages while the decrypted message_*.db has no table -> `/api/chat/messages` returns empty.
     - Realtime sync should be able to create the missing conversation table and then insert rows.
     """
 
@@ -1302,155 +784,6 @@ def _ensure_session_last_message_table(conn: sqlite3.Connection) -> None:
     )
 
 
-def _get_session_table_columns(conn: sqlite3.Connection) -> set[str]:
-    try:
-        rows = conn.execute("PRAGMA table_info(SessionTable)").fetchall()
-        # PRAGMA table_info returns: cid, name, type, notnull, dflt_value, pk
-        cols = {str(r[1]) for r in rows if r and r[1]}
-        return cols
-    except Exception:
-        return set()
-
-
-def _upsert_session_table_rows(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> None:
-    """Best-effort upsert of WCDB Session rows into decrypted session.db::SessionTable.
-
-    Why:
-    - WCDB realtime can observe newly created sessions (e.g., new friends) immediately.
-    - The decrypted snapshot's session.db can become stale and miss those sessions entirely, causing
-      the left sidebar list to differ after a refresh (when the UI falls back to decrypted).
-
-    This upsert intentionally avoids depending on message tables; it only keeps SessionTable fresh.
-    """
-
-    if not rows:
-        return
-
-    # Ensure SessionTable exists; if not, silently skip (older/partial accounts).
-    try:
-        conn.execute("SELECT 1 FROM SessionTable LIMIT 1").fetchone()
-    except Exception:
-        return
-
-    cols = _get_session_table_columns(conn)
-    if "username" not in cols:
-        return
-
-    uniq_usernames: list[str] = []
-    for r in rows:
-        u = str((r or {}).get("username") or "").strip()
-        if not u:
-            continue
-        uniq_usernames.append(u)
-    uniq_usernames = list(dict.fromkeys(uniq_usernames))
-    if not uniq_usernames:
-        return
-
-    # Insert missing rows first so UPDATE always has a target.
-    try:
-        conn.executemany(
-            "INSERT OR IGNORE INTO SessionTable(username) VALUES (?)",
-            [(u,) for u in uniq_usernames],
-        )
-    except Exception:
-        # If the schema is unusual, don't fail the whole sync.
-        return
-
-    # Only update columns that exist in this account's schema.
-    # Keep the order stable so executemany parameters line up.
-    desired_cols = [
-        "unread_count",
-        "is_hidden",
-        "summary",
-        "draft",
-        "last_timestamp",
-        "sort_timestamp",
-        "last_msg_locald_id",
-        "last_msg_type",
-        "last_msg_sub_type",
-        "last_msg_sender",
-        "last_sender_display_name",
-    ]
-    update_cols = [c for c in desired_cols if c in cols]
-    if not update_cols:
-        return
-
-    def _int(v: Any) -> int:
-        try:
-            return int(v or 0)
-        except Exception:
-            return 0
-
-    def _text(v: Any) -> str:
-        try:
-            return str(v or "")
-        except Exception:
-            return ""
-
-    params: list[tuple[Any, ...]] = []
-    for r in rows:
-        u = str((r or {}).get("username") or "").strip()
-        if not u:
-            continue
-        values: list[Any] = []
-        for c in update_cols:
-            if c in {
-                "unread_count",
-                "is_hidden",
-                "last_timestamp",
-                "sort_timestamp",
-                "last_msg_locald_id",
-                "last_msg_type",
-                "last_msg_sub_type",
-            }:
-                values.append(_int((r or {}).get(c)))
-            else:
-                values.append(_text((r or {}).get(c)))
-        values.append(u)
-        params.append(tuple(values))
-
-    if not params:
-        return
-
-    set_expr = ", ".join([f"{c} = ?" for c in update_cols])
-    conn.executemany(f"UPDATE SessionTable SET {set_expr} WHERE username = ?", params)
-
-
-def _load_session_last_message_times(conn: sqlite3.Connection, usernames: list[str]) -> dict[str, int]:
-    """Load last synced message create_time per conversation from session.db::session_last_message.
-
-    Note: This is used as the *sync watermark* for realtime -> decrypted, because SessionTable timestamps may be
-    updated from WCDB session rows for UI consistency.
-    """
-
-    uniq = list(dict.fromkeys([str(u or "").strip() for u in usernames if str(u or "").strip()]))
-    if not uniq:
-        return {}
-
-    out: dict[str, int] = {}
-    chunk_size = 900
-    for i in range(0, len(uniq), chunk_size):
-        chunk = uniq[i : i + chunk_size]
-        placeholders = ",".join(["?"] * len(chunk))
-        try:
-            rows = conn.execute(
-                f"SELECT username, create_time FROM session_last_message WHERE username IN ({placeholders})",
-                chunk,
-            ).fetchall()
-        except Exception:
-            continue
-        for r in rows:
-            u = str((r["username"] if isinstance(r, sqlite3.Row) else r[0]) or "").strip()
-            if not u:
-                continue
-            try:
-                ts = int((r["create_time"] if isinstance(r, sqlite3.Row) else r[1]) or 0)
-            except Exception:
-                ts = 0
-            out[u] = int(ts or 0)
-    return out
-
-
 def _load_session_last_message_meta(account_dir: Path, usernames: list[str]) -> dict[str, dict[str, Any]]:
     """Load per-session latest message cache used to correct stale SessionTable rows."""
 
@@ -1519,21 +852,6 @@ def _session_row_get(row: Any, key: str, default: Any = None) -> Any:
         return default
 
 
-def _session_row_name(row: Any) -> str:
-    """Read a display name already carried by a realtime session row."""
-    value = _pick_case_insensitive_value(
-        row,
-        "name",
-        "display_name",
-        "displayName",
-        "conversation_name",
-        "conversationName",
-        "session_name",
-        "sessionName",
-    )
-    return _decode_sqlite_text(value).strip()
-
-
 def _contact_flag_is_top(flag_value: Any) -> bool:
     try:
         flag_int = int(flag_value)
@@ -1598,315 +916,6 @@ def _load_contact_top_flags(contact_db_path: Path, usernames: list[str]) -> dict
         conn.close()
 
 
-def _coerce_realtime_blobish_value(value: Any, *, allow_bare_hex: bool = True) -> Any:
-    if value is None:
-        return None
-    if isinstance(value, memoryview):
-        value = value.tobytes()
-    if isinstance(value, bytearray):
-        return bytes(value)
-    if isinstance(value, bytes):
-        try:
-            s = value.decode("ascii").strip()
-        except Exception:
-            return value
-        if not s:
-            return value
-        b = _hex_to_bytes(s)
-        if b is not None:
-            return b
-        if allow_bare_hex and (len(s) % 2 == 0) and (_HEX_RE.fullmatch(s) is not None):
-            try:
-                return bytes.fromhex(s)
-            except Exception:
-                return value
-        return value
-    if isinstance(value, str):
-        s = value.strip()
-        if not s:
-            return value
-        b = _hex_to_bytes(s)
-        if b is not None:
-            return b
-        if allow_bare_hex and (len(s) % 2 == 0) and (_HEX_RE.fullmatch(s) is not None):
-            try:
-                return bytes.fromhex(s)
-            except Exception:
-                return value
-        return value
-    return value
-
-
-def _normalize_realtime_message_item(item: dict[str, Any]) -> dict[str, Any]:
-    def _pick(*keys: str) -> Any:
-        return _pick_case_insensitive_value(item, *keys)
-
-    def _to_int(value: Any) -> int:
-        try:
-            return int(value or 0)
-        except Exception:
-            return 0
-
-    message_content = _coerce_realtime_blobish_value(
-        _pick("message_content", "messageContent", "MessageContent"),
-        allow_bare_hex=False,
-    )
-    if message_content is None:
-        message_content = ""
-    msg_source = _coerce_realtime_blobish_value(
-        _pick("msg_source", "msgSource", "source", "Source")
-    )
-
-    return {
-        "local_id": _to_int(_pick("local_id", "localId")),
-        "server_id": _to_int(_pick("server_id", "serverId", "MsgSvrID")),
-        "local_type": _to_int(_pick("local_type", "localType", "Type", "type")),
-        "sort_seq": _to_int(_pick("sort_seq", "sortSeq", "SortSeq")),
-        "real_sender_id": _to_int(_pick("real_sender_id", "realSenderId")),
-        "create_time": _to_int(_pick("create_time", "createTime", "CreateTime")),
-        "message_content": message_content,
-        "compress_content": _coerce_realtime_blobish_value(
-            _pick("compress_content", "compressContent", "CompressContent")
-        ),
-        "msg_source": msg_source,
-        "packed_info_data": _coerce_realtime_blobish_value(
-            _pick("packed_info_data", "packedInfoData", "PackedInfoData")
-        ),
-        "sender_username": str(
-            _pick("sender_username", "senderUsername", "sender", "SenderUsername") or ""
-        ).strip(),
-        "computed_is_send": _pick("computed_is_send", "computed_isSend", "computed_is_sent", "is_send", "isSent"),
-        "debug_my_rowid": _pick("debug_my_rowid", "debugMyRowid", "my_rowid", "myRowid"),
-        "_db_path": str(_pick("_db_path", "db_path", "dbPath") or "").strip(),
-        "db_name": str(_pick("db_name", "dbName") or "").strip(),
-        "table_name": str(_pick("table_name", "tableName") or "").strip(),
-    }
-
-
-def _collect_realtime_rows_for_session(
-    *,
-    trace_id: Optional[str],
-    account_name: str,
-    rt_conn: Any,
-    username: str,
-    msg_db_path_real: Path,
-    table_name: str,
-    max_local_id: int,
-    max_scan: int,
-    backfill_limit: int,
-) -> dict[str, Any]:
-    label = f"[{trace_id}]" if trace_id else "[realtime]"
-    log_fn = logger.info if trace_id else logger.debug
-    uname = str(username or "").strip()
-    use_biz_exec_query = uname.startswith("gh_") and ("biz_message" in str(msg_db_path_real.name).lower())
-
-    if use_biz_exec_query:
-        try:
-            quoted_table = _quote_ident(table_name)
-            select_cols = (
-                "local_id",
-                "server_id",
-                "local_type",
-                "sort_seq",
-                "real_sender_id",
-                "create_time",
-                "message_content",
-                "compress_content",
-                "packed_info_data",
-            )
-            select_sql = ", ".join([_quote_ident(col) for col in select_cols])
-
-            if int(max_local_id) > 0:
-                sql_new = (
-                    f"SELECT {select_sql} FROM {quoted_table} "
-                    f"WHERE local_id > {int(max_local_id)} "
-                    f"ORDER BY local_id ASC LIMIT {int(max_scan)}"
-                )
-            else:
-                sql_new = f"SELECT {select_sql} FROM {quoted_table} ORDER BY local_id DESC LIMIT {int(max_scan)}"
-
-            log_fn(
-                "%s wcdb_exec_query biz account=%s username=%s mode=new_rows max_local_id=%s limit=%s",
-                label,
-                account_name,
-                uname,
-                int(max_local_id),
-                int(max_scan),
-            )
-            wcdb_t0 = time.perf_counter()
-            with rt_conn.lock:
-                raw_new_rows = _wcdb_exec_query(rt_conn.handle, kind="message", path=str(msg_db_path_real), sql=sql_new)
-            wcdb_ms = (time.perf_counter() - wcdb_t0) * 1000.0
-            logger.info(
-                "%s wcdb_exec_query biz done account=%s username=%s mode=new_rows rows=%s ms=%.1f",
-                label,
-                account_name,
-                uname,
-                len(raw_new_rows or []),
-                wcdb_ms,
-            )
-            if wcdb_ms > 2000:
-                logger.warning(
-                    "%s wcdb_exec_query biz slow account=%s username=%s mode=new_rows ms=%.1f",
-                    label,
-                    account_name,
-                    uname,
-                    wcdb_ms,
-                )
-
-            normalized_new_rows: list[dict[str, Any]] = []
-            for item in raw_new_rows or []:
-                if not isinstance(item, dict):
-                    continue
-                norm = _normalize_realtime_message_item(item)
-                if int(norm.get("local_id") or 0) <= 0:
-                    continue
-                normalized_new_rows.append(norm)
-
-            if int(max_local_id) > 0:
-                new_rows = list(reversed(normalized_new_rows))
-            else:
-                new_rows = normalized_new_rows
-
-            backfill_rows: list[dict[str, Any]] = []
-            scanned = len(raw_new_rows or [])
-            if int(backfill_limit) > 0 and int(max_local_id) > 0:
-                sql_backfill = (
-                    f"SELECT {select_sql} FROM {quoted_table} "
-                    f"WHERE local_id <= {int(max_local_id)} "
-                    f"ORDER BY local_id DESC LIMIT {int(backfill_limit)}"
-                )
-                log_fn(
-                    "%s wcdb_exec_query biz account=%s username=%s mode=backfill limit=%s",
-                    label,
-                    account_name,
-                    uname,
-                    int(backfill_limit),
-                )
-                backfill_t0 = time.perf_counter()
-                with rt_conn.lock:
-                    raw_backfill_rows = _wcdb_exec_query(
-                        rt_conn.handle,
-                        kind="message",
-                        path=str(msg_db_path_real),
-                        sql=sql_backfill,
-                    )
-                backfill_ms = (time.perf_counter() - backfill_t0) * 1000.0
-                logger.info(
-                    "%s wcdb_exec_query biz done account=%s username=%s mode=backfill rows=%s ms=%.1f",
-                    label,
-                    account_name,
-                    uname,
-                    len(raw_backfill_rows or []),
-                    backfill_ms,
-                )
-                if backfill_ms > 2000:
-                    logger.warning(
-                        "%s wcdb_exec_query biz slow account=%s username=%s mode=backfill ms=%.1f",
-                        label,
-                        account_name,
-                        uname,
-                        backfill_ms,
-                    )
-                scanned += len(raw_backfill_rows or [])
-                for item in raw_backfill_rows or []:
-                    if not isinstance(item, dict):
-                        continue
-                    norm = _normalize_realtime_message_item(item)
-                    if int(norm.get("local_id") or 0) <= 0:
-                        continue
-                    backfill_rows.append(norm)
-
-            return {
-                "fetchMode": "biz_exec_query",
-                "scanned": int(scanned),
-                "new_rows": new_rows,
-                "backfill_rows": backfill_rows,
-            }
-        except Exception as e:
-            logger.warning(
-                "%s wcdb_exec_query biz failed account=%s username=%s err=%s fallback=wcdb_get_messages",
-                label,
-                account_name,
-                uname,
-                str(e),
-            )
-
-    batch_size = 200
-    scanned = 0
-    offset = 0
-    new_rows: list[dict[str, Any]] = []
-    backfill_rows: list[dict[str, Any]] = []
-    reached_existing = False
-    stop = False
-
-    while scanned < int(max_scan):
-        take = min(batch_size, int(max_scan) - scanned)
-        log_fn(
-            "%s wcdb_get_messages account=%s username=%s take=%s offset=%s",
-            label,
-            account_name,
-            uname,
-            int(take),
-            int(offset),
-        )
-        wcdb_t0 = time.perf_counter()
-        with rt_conn.lock:
-            raw_rows = _wcdb_get_messages(rt_conn.handle, uname, limit=take, offset=offset)
-        wcdb_ms = (time.perf_counter() - wcdb_t0) * 1000.0
-        log_fn(
-            "%s wcdb_get_messages done account=%s username=%s rows=%s ms=%.1f",
-            label,
-            account_name,
-            uname,
-            len(raw_rows or []),
-            wcdb_ms,
-        )
-        if wcdb_ms > 2000:
-            logger.warning(
-                "%s wcdb_get_messages slow account=%s username=%s ms=%.1f",
-                label,
-                account_name,
-                uname,
-                wcdb_ms,
-            )
-        if not raw_rows:
-            break
-
-        scanned += len(raw_rows)
-        offset += len(raw_rows)
-
-        for item in raw_rows:
-            if not isinstance(item, dict):
-                continue
-            norm = _normalize_realtime_message_item(item)
-            lid = int(norm.get("local_id") or 0)
-            if lid <= 0:
-                continue
-            if (not reached_existing) and lid > int(max_local_id):
-                new_rows.append(norm)
-                continue
-
-            reached_existing = True
-            if int(backfill_limit) <= 0:
-                stop = True
-                break
-            backfill_rows.append(norm)
-            if len(backfill_rows) >= int(backfill_limit):
-                stop = True
-                break
-
-        if stop or len(raw_rows) < take:
-            break
-
-    return {
-        "fetchMode": "wcdb_get_messages",
-        "scanned": int(scanned),
-        "new_rows": new_rows,
-        "backfill_rows": backfill_rows,
-    }
-
-
 @router.post("/api/chat/realtime/sync", summary="实时消息同步到解密库（按会话增量）")
 def sync_chat_realtime_messages(
     request: Request,
@@ -1917,9 +926,9 @@ def sync_chat_realtime_messages(
 ):
     """
     设计目的：实时模式只用来“同步增量”到 output/databases 下的解密库，前端始终从解密库读取显示，
-    避免 WCDB realtime 返回格式差异（如 compress_content/message_content 的 hex 编码）直接影响渲染。
+    避免实时增量返回格式差异（如 compress_content/message_content 的 hex 编码）直接影响渲染。
 
-    同步策略：从 WCDB 获取最新消息（从新到旧），直到遇到解密库中已存在的最大 local_id 为止。
+    同步策略：从实时增量获取最新消息（从新到旧），直到遇到解密库中已存在的最大 local_id 为止。
 
     backfill_limit：同步过程中额外“回填”旧消息的 packed_info_data 的最大行数（用于修复旧库缺失字段）。
     - 设为 0 可显著降低每次同步的扫描/写入开销（更适合前端实时轮询/推送触发的高频增量同步）。
@@ -1942,593 +951,6 @@ def sync_chat_realtime_messages(
             return sync_chat_snapshot(account_dir)
         except Exception as exc:
             raise HTTPException(status_code=503, detail=f"刷新消息失败：{exc}") from exc
-    trace_id = f"rt-sync-{int(time.time() * 1000)}-{threading.get_ident()}"
-    logger.info(
-        "[%s] realtime sync start account=%s username=%s max_scan=%s",
-        trace_id,
-        account_dir.name,
-        username,
-        int(max_scan),
-    )
-
-    # Lock per (account, username) to avoid concurrent writes to the same sqlite tables.
-    logger.info("[%s] acquiring per-session lock account=%s username=%s", trace_id, account_dir.name, username)
-    with _realtime_sync_lock(account_dir.name, username):
-        logger.info("[%s] per-session lock acquired account=%s username=%s", trace_id, account_dir.name, username)
-        try:
-            logger.info("[%s] ensure wcdb connected account=%s", trace_id, account_dir.name)
-            rt_conn = WCDB_REALTIME.ensure_connected(account_dir)
-            logger.info("[%s] wcdb connected account=%s handle=%s", trace_id, account_dir.name, int(rt_conn.handle))
-        except WCDBRealtimeError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-
-        # Some sessions may not exist in the decrypted snapshot yet; create the missing Msg_<md5> table
-        # so we can insert the realtime rows and make `/api/chat/messages` work after switching off realtime.
-        msg_db_path, table_name = _ensure_decrypted_message_table(account_dir, username)
-        msg_db_path_real, _res_db_path_real = _resolve_db_storage_message_paths(account_dir, msg_db_path.stem)
-        logger.info(
-            "[%s] resolved decrypted table account=%s username=%s db=%s table=%s",
-            trace_id,
-            account_dir.name,
-            username,
-            str(msg_db_path),
-            table_name,
-        )
-
-        msg_conn = sqlite3.connect(str(msg_db_path))
-        msg_conn.row_factory = sqlite3.Row
-        try:
-            name2id_synced = False
-            try:
-                sync_t0 = time.perf_counter()
-                name2id_result = _sync_output_name2id_from_live(
-                    msg_conn,
-                    rt_conn=rt_conn,
-                    msg_db_path_real=msg_db_path_real,
-                )
-                sync_ms = (time.perf_counter() - sync_t0) * 1000.0
-                name2id_synced = str(name2id_result.get("status") or "") in {"up_to_date", "refreshed"}
-                logger.info(
-                    "[%s] Name2Id sync account=%s db=%s status=%s rows=%s ms=%.1f",
-                    trace_id,
-                    account_dir.name,
-                    msg_db_path.stem,
-                    str(name2id_result.get("status") or ""),
-                    int(name2id_result.get("rows") or 0),
-                    sync_ms,
-                )
-            except Exception as e:
-                logger.warning(
-                    "[%s] Name2Id sync failed account=%s db=%s error=%s",
-                    trace_id,
-                    account_dir.name,
-                    msg_db_path.stem,
-                    str(e),
-                )
-
-            quoted_table = _quote_ident(table_name)
-            row = msg_conn.execute(f"SELECT MAX(local_id) AS mx FROM {quoted_table}").fetchone()
-            try:
-                max_local_id = int((row["mx"] if row is not None else 0) or 0)
-            except Exception:
-                max_local_id = 0
-
-            # Build a minimal insert statement based on existing columns (different WeChat versions vary).
-            cols = msg_conn.execute(f"PRAGMA table_info({quoted_table})").fetchall()
-            available_cols = {str(c[1] or "") for c in cols}
-            base_cols = [
-                "local_id",
-                "server_id",
-                "local_type",
-                "sort_seq",
-                "real_sender_id",
-                "create_time",
-                "message_content",
-                "compress_content",
-                "packed_info_data",
-            ]
-            insert_cols = [c for c in base_cols if c in available_cols]
-            if "local_id" not in insert_cols:
-                raise HTTPException(status_code=500, detail="Invalid message table schema (missing local_id).")
-
-            placeholders = ",".join(["?"] * len(insert_cols))
-            insert_sql = f"INSERT OR IGNORE INTO {quoted_table} ({','.join(insert_cols)}) VALUES ({placeholders})"
-            fetch_result = _collect_realtime_rows_for_session(
-                trace_id=trace_id,
-                account_name=account_dir.name,
-                rt_conn=rt_conn,
-                username=username,
-                msg_db_path_real=msg_db_path_real,
-                table_name=table_name,
-                max_local_id=max_local_id,
-                max_scan=int(max_scan),
-                backfill_limit=int(backfill_limit),
-            )
-            scanned = int(fetch_result.get("scanned") or 0)
-            new_rows = list(fetch_result.get("new_rows") or [])
-            backfill_rows = list(fetch_result.get("backfill_rows") or [])
-
-            inserted = 0
-            backfilled = 0
-            if new_rows:
-                if not name2id_synced:
-                    _best_effort_upsert_output_name2id_rows(
-                        msg_conn,
-                        account_name=account_dir.name,
-                        rows=new_rows,
-                    )
-
-                # Insert older -> newer to keep sqlite btree locality similar to existing data.
-                values = [tuple(r.get(c) for c in insert_cols) for r in reversed(new_rows)]
-                insert_t0 = time.perf_counter()
-                msg_conn.executemany(insert_sql, values)
-                msg_conn.commit()
-                insert_ms = (time.perf_counter() - insert_t0) * 1000.0
-                inserted = len(new_rows)
-                logger.info(
-                    "[%s] sqlite insert done account=%s username=%s inserted=%s ms=%.1f",
-                    trace_id,
-                    account_dir.name,
-                    username,
-                    int(inserted),
-                    insert_ms,
-                )
-                if insert_ms > 1000:
-                    logger.warning(
-                        "[%s] sqlite insert slow account=%s username=%s ms=%.1f",
-                        trace_id,
-                        account_dir.name,
-                        username,
-                        insert_ms,
-                    )
-
-            if ("packed_info_data" in insert_cols) and backfill_rows:
-                update_values = []
-                for r in backfill_rows:
-                    pdata = r.get("packed_info_data")
-                    if not pdata:
-                        continue
-                    update_values.append((pdata, int(r.get("local_id") or 0)))
-                if update_values:
-                    before_changes = msg_conn.total_changes
-                    update_t0 = time.perf_counter()
-                    msg_conn.executemany(
-                        f"UPDATE {quoted_table} SET packed_info_data = ? WHERE local_id = ? AND (packed_info_data IS NULL OR length(packed_info_data) = 0)",
-                        update_values,
-                    )
-                    msg_conn.commit()
-                    update_ms = (time.perf_counter() - update_t0) * 1000.0
-                    backfilled = int(msg_conn.total_changes - before_changes)
-                    logger.info(
-                        "[%s] sqlite backfill done account=%s username=%s rows=%s ms=%.1f",
-                        trace_id,
-                        account_dir.name,
-                        username,
-                        int(backfilled),
-                        update_ms,
-                    )
-                    if update_ms > 1000:
-                        logger.warning(
-                            "[%s] sqlite backfill slow account=%s username=%s ms=%.1f",
-                            trace_id,
-                            account_dir.name,
-                            username,
-                            update_ms,
-                        )
-
-            # Update session.db so left sidebar ordering/time can follow new messages.
-            newest = new_rows[0] if new_rows else None
-            preview = ""
-            newest_ts = 0
-            newest_local_id = 0
-            newest_type = 0
-            newest_sort_seq = 0
-            newest_sender = ""
-            newest_sub_type = 0
-
-            if newest:
-                newest_ts = int(newest.get("create_time") or 0)
-                newest_local_id = int(newest.get("local_id") or 0)
-                newest_type = int(newest.get("local_type") or 0)
-                newest_sort_seq = int(newest.get("sort_seq") or 0)
-                newest_sender = str(newest.get("sender_username") or "").strip()
-
-                raw_text = _decode_message_content(newest.get("compress_content"), newest.get("message_content")).strip()
-                is_group = bool(username.endswith("@chatroom"))
-                preview = _build_latest_message_preview(
-                    username=username,
-                    local_type=newest_type,
-                    raw_text=raw_text,
-                    is_group=is_group,
-                    sender_username=newest_sender,
-                )
-
-                if newest_type == 49 and raw_text:
-                    try:
-                        newest_sub_type = int(str(_extract_xml_tag_text(raw_text, "type") or "0").strip() or "0")
-                    except Exception:
-                        newest_sub_type = 0
-
-            if inserted and newest_ts:
-                session_db_path = account_dir / "session.db"
-                sconn = sqlite3.connect(str(session_db_path))
-                try:
-                    sconn.execute("INSERT OR IGNORE INTO SessionTable(username) VALUES (?)", (username,))
-                    sconn.execute(
-                        """
-                        UPDATE SessionTable
-                        SET
-                            last_timestamp = CASE WHEN COALESCE(last_timestamp, 0) < ? THEN ? ELSE last_timestamp END,
-                            sort_timestamp = CASE WHEN COALESCE(sort_timestamp, 0) < ? THEN ? ELSE sort_timestamp END,
-                            last_msg_locald_id = ?,
-                            last_msg_type = ?,
-                            last_msg_sub_type = ?,
-                            last_msg_sender = ?,
-                            summary = ?
-                        WHERE username = ?
-                        """,
-                        (
-                            newest_ts,
-                            newest_ts,
-                            newest_ts,
-                            newest_ts,
-                            newest_local_id,
-                            newest_type,
-                            newest_sub_type,
-                            newest_sender,
-                            preview or "",
-                            username,
-                        ),
-                    )
-
-                    _ensure_session_last_message_table(sconn)
-                    sconn.execute(
-                        """
-                        INSERT OR REPLACE INTO session_last_message (
-                            username, sort_seq, local_id, create_time, local_type, sender_username,
-                            preview, db_stem, table_name, built_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            username,
-                            newest_sort_seq,
-                            newest_local_id,
-                            newest_ts,
-                            newest_type,
-                            newest_sender,
-                            preview or "",
-                            str(msg_db_path.stem),
-                            str(table_name),
-                            int(time.time()),
-                        ),
-                    )
-                    sconn.commit()
-                finally:
-                    sconn.close()
-
-            logger.info(
-                "[%s] realtime sync done account=%s username=%s scanned=%s inserted=%s backfilled=%s maxLocalIdBefore=%s",
-                trace_id,
-                account_dir.name,
-                username,
-                int(scanned),
-                int(inserted),
-                int(backfilled),
-                int(max_local_id),
-            )
-            return {
-                "status": "success",
-                "account": account_dir.name,
-                "username": username,
-                "scanned": int(scanned),
-                "maxLocalIdBefore": int(max_local_id),
-                "inserted": int(inserted),
-                "backfilled": int(backfilled),
-                "preview": preview or "",
-            }
-        finally:
-            msg_conn.close()
-
-
-def _sync_chat_realtime_messages_for_table(
-    *,
-    account_dir: Path,
-    rt_conn: Any,
-    username: str,
-    msg_db_path: Path,
-    table_name: str,
-    max_scan: int,
-    backfill_limit: int = 200,
-) -> dict[str, Any]:
-    if max_scan < 50:
-        max_scan = 50
-    if max_scan > 5000:
-        max_scan = 5000
-    if backfill_limit < 0:
-        backfill_limit = 0
-    if backfill_limit > 5000:
-        backfill_limit = 5000
-    if backfill_limit > max_scan:
-        backfill_limit = max_scan
-
-    msg_conn: Optional[sqlite3.Connection] = None
-    stage = "connect"
-    try:
-        stage = "connect"
-        msg_conn = sqlite3.connect(str(msg_db_path))
-        msg_conn.row_factory = sqlite3.Row
-
-        stage = "resolve_db_storage_paths"
-        msg_db_path_real, _res_db_path_real = _resolve_db_storage_message_paths(account_dir, msg_db_path.stem)
-        name2id_synced = False
-        try:
-            stage = "sync_name2id"
-            name2id_result = _sync_output_name2id_from_live(
-                msg_conn,
-                rt_conn=rt_conn,
-                msg_db_path_real=msg_db_path_real,
-            )
-            name2id_synced = str(name2id_result.get("status") or "") in {"up_to_date", "refreshed"}
-            logger.info(
-                "[realtime] Name2Id sync account=%s db=%s status=%s rows=%s",
-                account_dir.name,
-                msg_db_path.stem,
-                str(name2id_result.get("status") or ""),
-                int(name2id_result.get("rows") or 0),
-            )
-        except Exception as e:
-            logger.warning(
-                "[realtime] Name2Id sync failed account=%s db=%s error=%s",
-                account_dir.name,
-                msg_db_path.stem,
-                str(e),
-            )
-
-        quoted_table = _quote_ident(table_name)
-        stage = "max_local_id"
-        row = msg_conn.execute(f"SELECT MAX(local_id) AS mx FROM {quoted_table}").fetchone()
-        try:
-            max_local_id = int((row["mx"] if row is not None else 0) or 0)
-        except Exception:
-            max_local_id = 0
-
-        stage = "pragma_table_info"
-        cols = msg_conn.execute(f"PRAGMA table_info({quoted_table})").fetchall()
-        available_cols = {str(c[1] or "") for c in cols}
-        base_cols = [
-            "local_id",
-            "server_id",
-            "local_type",
-            "sort_seq",
-            "real_sender_id",
-            "create_time",
-            "message_content",
-            "compress_content",
-            "packed_info_data",
-        ]
-        insert_cols = [c for c in base_cols if c in available_cols]
-        if "local_id" not in insert_cols:
-            raise HTTPException(status_code=500, detail="Invalid message table schema (missing local_id).")
-
-        placeholders = ",".join(["?"] * len(insert_cols))
-        insert_sql = f"INSERT OR IGNORE INTO {quoted_table} ({','.join(insert_cols)}) VALUES ({placeholders})"
-        stage = "collect_realtime_rows"
-        fetch_result = _collect_realtime_rows_for_session(
-            trace_id=None,
-            account_name=account_dir.name,
-            rt_conn=rt_conn,
-            username=username,
-            msg_db_path_real=msg_db_path_real,
-            table_name=table_name,
-            max_local_id=max_local_id,
-            max_scan=int(max_scan),
-            backfill_limit=int(backfill_limit),
-        )
-        scanned = int(fetch_result.get("scanned") or 0)
-        new_rows = list(fetch_result.get("new_rows") or [])
-        backfill_rows = list(fetch_result.get("backfill_rows") or [])
-
-        inserted = 0
-        backfilled = 0
-        if new_rows:
-            if not name2id_synced:
-                stage = "upsert_name2id_fallback"
-                _best_effort_upsert_output_name2id_rows(
-                    msg_conn,
-                    account_name=account_dir.name,
-                    rows=new_rows,
-                )
-
-            values = [tuple(r.get(c) for c in insert_cols) for r in reversed(new_rows)]
-            insert_t0 = time.perf_counter()
-            stage = "insert_new_rows"
-            msg_conn.executemany(insert_sql, values)
-            msg_conn.commit()
-            insert_ms = (time.perf_counter() - insert_t0) * 1000.0
-            inserted = len(new_rows)
-            logger.info(
-                "[realtime] sqlite insert done account=%s username=%s inserted=%s ms=%.1f",
-                account_dir.name,
-                username,
-                int(inserted),
-                insert_ms,
-            )
-            if insert_ms > 1000:
-                logger.warning(
-                    "[realtime] sqlite insert slow account=%s username=%s ms=%.1f",
-                    account_dir.name,
-                    username,
-                    insert_ms,
-                )
-
-        if ("packed_info_data" in insert_cols) and backfill_rows:
-            update_values = []
-            for r in backfill_rows:
-                pdata = r.get("packed_info_data")
-                if not pdata:
-                    continue
-                update_values.append((pdata, int(r.get("local_id") or 0)))
-            if update_values:
-                before_changes = msg_conn.total_changes
-                update_t0 = time.perf_counter()
-                stage = "backfill_packed_info"
-                msg_conn.executemany(
-                    f"UPDATE {quoted_table} SET packed_info_data = ? WHERE local_id = ? AND (packed_info_data IS NULL OR length(packed_info_data) = 0)",
-                    update_values,
-                )
-                msg_conn.commit()
-                update_ms = (time.perf_counter() - update_t0) * 1000.0
-                backfilled = int(msg_conn.total_changes - before_changes)
-                logger.info(
-                    "[realtime] sqlite backfill done account=%s username=%s rows=%s ms=%.1f",
-                    account_dir.name,
-                    username,
-                    int(backfilled),
-                    update_ms,
-                )
-                if update_ms > 1000:
-                    logger.warning(
-                        "[realtime] sqlite backfill slow account=%s username=%s ms=%.1f",
-                        account_dir.name,
-                        username,
-                        update_ms,
-                    )
-
-        newest = new_rows[0] if new_rows else None
-        preview = ""
-        newest_ts = 0
-        newest_local_id = 0
-        newest_type = 0
-        newest_sort_seq = 0
-        newest_sender = ""
-        newest_sub_type = 0
-
-        if newest:
-            newest_ts = int(newest.get("create_time") or 0)
-            newest_local_id = int(newest.get("local_id") or 0)
-            newest_type = int(newest.get("local_type") or 0)
-            newest_sort_seq = int(newest.get("sort_seq") or 0)
-            newest_sender = str(newest.get("sender_username") or "").strip()
-
-            raw_text = _decode_message_content(newest.get("compress_content"), newest.get("message_content")).strip()
-            is_group = bool(username.endswith("@chatroom"))
-            preview = _build_latest_message_preview(
-                username=username,
-                local_type=newest_type,
-                raw_text=raw_text,
-                is_group=is_group,
-                sender_username=newest_sender,
-            )
-
-            if newest_type == 49 and raw_text:
-                try:
-                    newest_sub_type = int(str(_extract_xml_tag_text(raw_text, "type") or "0").strip() or "0")
-                except Exception:
-                    newest_sub_type = 0
-
-        if inserted and newest_ts:
-            session_db_path = account_dir / "session.db"
-            sconn: Optional[sqlite3.Connection] = None
-            try:
-                stage = "open_session_db"
-                sconn = sqlite3.connect(str(session_db_path))
-                stage = "update_session_table"
-                sconn.execute("INSERT OR IGNORE INTO SessionTable(username) VALUES (?)", (username,))
-                sconn.execute(
-                    """
-                    UPDATE SessionTable
-                    SET
-                        last_timestamp = CASE WHEN COALESCE(last_timestamp, 0) < ? THEN ? ELSE last_timestamp END,
-                        sort_timestamp = CASE WHEN COALESCE(sort_timestamp, 0) < ? THEN ? ELSE sort_timestamp END,
-                        last_msg_locald_id = ?,
-                        last_msg_type = ?,
-                        last_msg_sub_type = ?,
-                        last_msg_sender = ?,
-                        summary = ?
-                    WHERE username = ?
-                    """,
-                    (
-                        newest_ts,
-                        newest_ts,
-                        newest_ts,
-                        newest_ts,
-                        newest_local_id,
-                        newest_type,
-                        newest_sub_type,
-                        newest_sender,
-                        preview or "",
-                        username,
-                    ),
-                )
-
-                stage = "update_session_last_message"
-                _ensure_session_last_message_table(sconn)
-                sconn.execute(
-                    """
-                    INSERT OR REPLACE INTO session_last_message (
-                        username, sort_seq, local_id, create_time, local_type, sender_username,
-                        preview, db_stem, table_name, built_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        username,
-                        newest_sort_seq,
-                        newest_local_id,
-                        newest_ts,
-                        newest_type,
-                        newest_sender,
-                        preview or "",
-                        str(msg_db_path.stem),
-                        str(table_name),
-                        int(time.time()),
-                    ),
-                )
-                sconn.commit()
-            except sqlite3.DatabaseError as e:
-                logger.warning(
-                    "[realtime] malformed session db during sync account=%s username=%s session_db=%s stage=%s error=%s diag=%s",
-                    account_dir.name,
-                    username,
-                    str(session_db_path),
-                    stage,
-                    str(e),
-                    format_sqlite_diagnostics(
-                        collect_sqlite_diagnostics(session_db_path, quick_check=True, table_name="SessionTable")
-                    ),
-                )
-                raise HTTPException(
-                    status_code=500,
-                    detail=f"Malformed session db during realtime sync: {session_db_path.name}",
-                )
-            finally:
-                if sconn is not None:
-                    sconn.close()
-
-        return {
-            "username": username,
-            "scanned": int(scanned),
-            "maxLocalIdBefore": int(max_local_id),
-            "inserted": int(inserted),
-            "backfilled": int(backfilled),
-            "preview": preview or "",
-        }
-    except sqlite3.DatabaseError as e:
-        logger.warning(
-            "[realtime] malformed decrypted message db account=%s username=%s db=%s table=%s stage=%s error=%s diag=%s",
-            account_dir.name,
-            username,
-            str(msg_db_path),
-            table_name,
-            stage,
-            str(e),
-            format_sqlite_diagnostics(
-                collect_sqlite_diagnostics(msg_db_path, quick_check=True, table_name=table_name)
-            ),
-        )
-        raise HTTPException(status_code=500, detail=f"Malformed decrypted message db: {msg_db_path.name}")
-    finally:
-        if msg_conn is not None:
-            msg_conn.close()
 
 
 @router.post("/api/chat/realtime/sync_all", summary="实时消息同步到解密库（全会话增量）")
@@ -2555,332 +977,6 @@ def sync_chat_realtime_messages_all(
             return sync_chat_snapshot(account_dir)
         except Exception as exc:
             raise HTTPException(status_code=503, detail=f"刷新消息失败：{exc}") from exc
-    trace_id = f"rt-syncall-{int(time.time() * 1000)}-{threading.get_ident()}"
-    logger.info(
-        "[%s] realtime sync_all start account=%s max_scan=%s priority=%s include_hidden=%s include_official=%s only_official=%s",
-        trace_id,
-        account_dir.name,
-        int(max_scan),
-        str(priority_username or "").strip(),
-        bool(include_hidden),
-        bool(include_official),
-        bool(only_official),
-    )
-
-    if max_scan < 20:
-        max_scan = 20
-    if max_scan > 5000:
-        max_scan = 5000
-    if priority_max_scan < max_scan:
-        priority_max_scan = max_scan
-    if priority_max_scan > 5000:
-        priority_max_scan = 5000
-    if backfill_limit < 0:
-        backfill_limit = 0
-    if backfill_limit > 5000:
-        backfill_limit = 5000
-    if backfill_limit > max_scan:
-        backfill_limit = max_scan
-
-    priority = str(priority_username or "").strip()
-    started = time.time()
-
-    logger.info("[%s] acquiring global sync lock account=%s", trace_id, account_dir.name)
-    with _realtime_sync_all_lock(account_dir.name):
-        logger.info("[%s] global sync lock acquired account=%s", trace_id, account_dir.name)
-        try:
-            logger.info("[%s] ensure wcdb connected account=%s", trace_id, account_dir.name)
-            rt_conn = WCDB_REALTIME.ensure_connected(account_dir)
-            logger.info("[%s] wcdb connected account=%s handle=%s", trace_id, account_dir.name, int(rt_conn.handle))
-        except WCDBRealtimeError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-
-        try:
-            logger.info("[%s] wcdb_get_sessions account=%s", trace_id, account_dir.name)
-            wcdb_t0 = time.perf_counter()
-            with rt_conn.lock:
-                raw_sessions = _wcdb_get_sessions(rt_conn.handle)
-            wcdb_ms = (time.perf_counter() - wcdb_t0) * 1000.0
-            logger.info(
-                "[%s] wcdb_get_sessions done account=%s sessions=%s ms=%.1f",
-                trace_id,
-                account_dir.name,
-                len(raw_sessions or []),
-                wcdb_ms,
-            )
-        except Exception:
-            raw_sessions = []
-
-        sessions: list[tuple[int, str]] = []
-        realtime_rows_by_user: dict[str, dict[str, Any]] = {}
-        for item in raw_sessions:
-            if not isinstance(item, dict):
-                continue
-            uname = str(item.get("username") or item.get("user_name") or item.get("UserName") or "").strip()
-            if not uname:
-                continue
-
-            try:
-                hidden_val = int(item.get("is_hidden", item.get("isHidden", 0)) or 0)
-            except Exception:
-                hidden_val = 0
-            if not include_hidden and hidden_val == 1:
-                continue
-            if only_official and not uname.startswith("gh_"):
-                continue
-            if not _should_keep_session(uname, include_official=include_official):
-                continue
-
-            ts = 0
-            for k in ("sort_timestamp", "sortTimestamp", "last_timestamp", "lastTimestamp"):
-                try:
-                    ts = int(item.get(k, 0) or 0)
-                except Exception:
-                    ts = 0
-                if ts:
-                    break
-            sessions.append((ts, uname))
-
-            # Keep a normalized SessionTable row for upserting into decrypted session.db.
-            norm_row = {
-                "username": uname,
-                "unread_count": item.get("unread_count", item.get("unreadCount", 0)),
-                "is_hidden": item.get("is_hidden", item.get("isHidden", 0)),
-                "summary": item.get("summary", ""),
-                "draft": item.get("draft", ""),
-                "last_timestamp": item.get("last_timestamp", item.get("lastTimestamp", 0)),
-                "sort_timestamp": item.get(
-                    "sort_timestamp",
-                    item.get("sortTimestamp", item.get("last_timestamp", item.get("lastTimestamp", 0))),
-                ),
-                "last_msg_locald_id": item.get(
-                    "last_msg_locald_id",
-                    item.get("lastMsgLocaldId", item.get("lastMsgLocalId", 0)),
-                ),
-                "last_msg_type": item.get("last_msg_type", item.get("lastMsgType", 0)),
-                "last_msg_sub_type": item.get("last_msg_sub_type", item.get("lastMsgSubType", 0)),
-                "last_msg_sender": item.get("last_msg_sender", item.get("lastMsgSender", "")),
-                "last_sender_display_name": item.get(
-                    "last_sender_display_name",
-                    item.get("lastSenderDisplayName", ""),
-                ),
-            }
-            # Prefer the row with the newer sort timestamp for the same username.
-            prev = realtime_rows_by_user.get(uname)
-            try:
-                prev_sort = int((prev or {}).get("sort_timestamp") or 0)
-            except Exception:
-                prev_sort = 0
-            try:
-                cur_sort = int(norm_row.get("sort_timestamp") or 0)
-            except Exception:
-                cur_sort = 0
-            if prev is None or cur_sort >= prev_sort:
-                realtime_rows_by_user[uname] = norm_row
-
-        def _dedupe(items: list[tuple[int, str]]) -> list[tuple[int, str]]:
-            seen = set()
-            out: list[tuple[int, str]] = []
-            for ts, u in items:
-                if not u or u in seen:
-                    continue
-                seen.add(u)
-                out.append((ts, u))
-            return out
-
-        sessions = _dedupe(sessions)
-        sessions.sort(key=lambda x: int(x[0] or 0), reverse=True)
-        all_usernames = [u for _, u in sessions if u]
-        logger.info(
-            "[%s] sessions prepared account=%s raw=%s filtered=%s",
-            trace_id,
-            account_dir.name,
-            len(raw_sessions or []),
-            len(all_usernames),
-        )
-
-        # Keep SessionTable fresh for UI consistency, and use session_last_message.create_time as the
-        # "sync watermark" (instead of SessionTable timestamps) to decide whether a session needs syncing.
-        decrypted_ts_by_user: dict[str, int] = {}
-        if all_usernames:
-            try:
-                session_db_path = account_dir / "session.db"
-                sconn = sqlite3.connect(str(session_db_path))
-                sconn.row_factory = sqlite3.Row
-                try:
-                    _ensure_session_last_message_table(sconn)
-
-                    # If the cache table exists but is empty (older accounts), attempt a one-time build so we
-                    # don't keep treating every session as "needs_sync".
-                    try:
-                        cnt = int(sconn.execute("SELECT COUNT(1) FROM session_last_message").fetchone()[0] or 0)
-                    except Exception:
-                        cnt = 0
-                    if cnt <= 0:
-                        try:
-                            sconn.close()
-                        except Exception:
-                            pass
-                        try:
-                            build_session_last_message_table(
-                                account_dir,
-                                rebuild=False,
-                                include_hidden=True,
-                                include_official=True,
-                            )
-                        except Exception:
-                            pass
-                        sconn = sqlite3.connect(str(session_db_path))
-                        sconn.row_factory = sqlite3.Row
-                        _ensure_session_last_message_table(sconn)
-
-                    # Upsert latest WCDB sessions into decrypted SessionTable so the sidebar list remains stable
-                    # after switching off realtime (or refreshing the page).
-                    try:
-                        _upsert_session_table_rows(sconn, list(realtime_rows_by_user.values()))
-                        sconn.commit()
-                    except Exception:
-                        try:
-                            sconn.rollback()
-                        except Exception:
-                            pass
-
-                    decrypted_ts_by_user = _load_session_last_message_times(sconn, all_usernames)
-                finally:
-                    try:
-                        sconn.close()
-                    except Exception:
-                        pass
-            except Exception:
-                decrypted_ts_by_user = {}
-
-        sync_usernames: list[str] = []
-        skipped_up_to_date = 0
-        for ts, u in sessions:
-            if not u:
-                continue
-            local_ts = int(decrypted_ts_by_user.get(u) or 0)
-            if ts and local_ts and local_ts >= int(ts):
-                skipped_up_to_date += 1
-                continue
-            sync_usernames.append(u)
-
-        logger.info(
-            "[%s] sessions need_sync account=%s need_sync=%s skipped_up_to_date=%s",
-            trace_id,
-            account_dir.name,
-            len(sync_usernames),
-            int(skipped_up_to_date),
-        )
-
-        if priority and priority in sync_usernames:
-            sync_usernames = [priority] + [u for u in sync_usernames if u != priority]
-
-        table_map = _ensure_decrypted_message_tables(account_dir, sync_usernames)
-        logger.info(
-            "[%s] resolved decrypted tables account=%s resolved=%s need_sync=%s",
-            trace_id,
-            account_dir.name,
-            len(table_map),
-            len(sync_usernames),
-        )
-
-        scanned_total = 0
-        inserted_total = 0
-        synced = 0
-        skipped_missing_table = 0
-        updated_sessions = 0
-        errors: list[str] = []
-
-        for uname in sync_usernames:
-            resolved = table_map.get(uname)
-            if not resolved:
-                skipped_missing_table += 1
-                continue
-            msg_db_path, table_name = resolved
-            cur_scan = priority_max_scan if (priority and uname == priority) else max_scan
-
-            try:
-                with _realtime_sync_lock(account_dir.name, uname):
-                    result = _sync_chat_realtime_messages_for_table(
-                        account_dir=account_dir,
-                        rt_conn=rt_conn,
-                        username=uname,
-                        msg_db_path=msg_db_path,
-                        table_name=table_name,
-                        max_scan=int(cur_scan),
-                        backfill_limit=int(backfill_limit),
-                    )
-                synced += 1
-                scanned_total += int(result.get("scanned") or 0)
-                ins = int(result.get("inserted") or 0)
-                inserted_total += ins
-                if ins:
-                    updated_sessions += 1
-                    logger.info(
-                        "[%s] synced session account=%s username=%s inserted=%s scanned=%s",
-                        trace_id,
-                        account_dir.name,
-                        uname,
-                        ins,
-                        int(result.get("scanned") or 0),
-                    )
-            except HTTPException as e:
-                errors.append(f"{uname}: {str(e.detail or '')}".strip())
-                logger.warning(
-                    "[%s] sync session failed account=%s username=%s db=%s table=%s err=%s",
-                    trace_id,
-                    account_dir.name,
-                    uname,
-                    str(msg_db_path),
-                    str(table_name),
-                    str(e.detail or "").strip(),
-                )
-                continue
-            except Exception as e:
-                errors.append(f"{uname}: {str(e)}".strip())
-                logger.exception(
-                    "[%s] sync session crashed account=%s username=%s db=%s table=%s",
-                    trace_id,
-                    account_dir.name,
-                    uname,
-                    str(msg_db_path),
-                    str(table_name),
-                )
-                continue
-
-        elapsed_ms = int((time.time() - started) * 1000)
-        if len(errors) > 20:
-            errors = errors[:20] + [f"... and {len(errors) - 20} more"]
-
-        logger.info(
-            "[%s] realtime sync_all done account=%s sessions_total=%s need_sync=%s synced=%s updated=%s inserted_total=%s elapsed_ms=%s errors=%s",
-            trace_id,
-            account_dir.name,
-            len(all_usernames),
-            len(sync_usernames),
-            int(synced),
-            int(updated_sessions),
-            int(inserted_total),
-            int(elapsed_ms),
-            len(errors),
-        )
-        return {
-            "status": "success",
-            "account": account_dir.name,
-            "priorityUsername": priority,
-            "sessionsTotal": len(all_usernames),
-            "sessionsNeedSync": len(sync_usernames),
-            "sessionsSkippedUpToDate": int(skipped_up_to_date),
-            "sessionsResolved": len(table_map),
-            "sessionsSynced": int(synced),
-            "sessionsUpdated": int(updated_sessions),
-            "sessionsSkippedMissingTable": int(skipped_missing_table),
-            "scannedTotal": int(scanned_total),
-            "insertedTotal": int(inserted_total),
-            "elapsedMs": int(elapsed_ms),
-            "errors": errors,
-        }
 
 def _normalize_session_type(value: Optional[str]) -> Optional[str]:
     v = str(value or "").strip().lower()
@@ -3194,7 +1290,7 @@ def _append_full_messages_from_rows(
             except Exception:
                 is_sent = False
         else:
-            # Realtime WCDB DLL may already compute this field.
+            # The realtime feed may already compute this field.
             for k in (
                 "computed_is_send",
                 "computed_is_sent",
@@ -3907,7 +2003,6 @@ def _postprocess_full_messages(
     base_url: str,
     contact_db_path: Path,
     head_image_db_path: Path,
-    rt_conn: Any = None,
 ) -> None:
     _postprocess_transfer_messages(merged)
 
@@ -3967,34 +2062,9 @@ def _postprocess_full_messages(
     sender_contact_rows = _load_contact_rows(contact_db_path, uniq_senders)
     local_sender_avatars = _query_head_image_usernames(head_image_db_path, uniq_senders)
 
-    # contact.db may not include enterprise/openim contacts (or group chatroom records). WCDB has a more complete
-    # view of display names + avatar URLs, so we use it as a best-effort fallback.
-    wcdb_display_names: dict[str, str] = {}
-    wcdb_avatar_urls: dict[str, str] = {}
-    try:
-        need_display: list[str] = []
-        need_avatar: list[str] = []
-        for u in uniq_senders:
-            if not u:
-                continue
-            row = sender_contact_rows.get(u)
-            if _pick_display_name(row, u) == u:
-                need_display.append(u)
-            if u not in local_sender_avatars:
-                need_avatar.append(u)
-
-        need_display = list(dict.fromkeys(need_display))
-        need_avatar = list(dict.fromkeys(need_avatar))
-        if (need_display or need_avatar) and not account_prefers_decrypted_snapshot(account_dir):
-            wcdb_conn = WCDB_REALTIME.ensure_connected(account_dir)
-            with wcdb_conn.lock:
-                if need_display:
-                    wcdb_display_names = _wcdb_get_display_names(wcdb_conn.handle, need_display)
-                if need_avatar:
-                    wcdb_avatar_urls = _wcdb_get_avatar_urls(wcdb_conn.handle, need_avatar)
-    except Exception:
-        wcdb_display_names = {}
-        wcdb_avatar_urls = {}
+    # Display names and avatar URLs are resolved from contact.db and local head images only.
+    fallback_display_names: dict[str, str] = {}
+    fallback_avatar_urls: dict[str, str] = {}
 
     group_nicknames = _load_group_nickname_map(
         account_dir=account_dir,
@@ -4012,7 +2082,7 @@ def _postprocess_full_messages(
             if frow is not None:
                 m["from"] = _pick_display_name(frow, fu)
             else:
-                wd = str(wcdb_display_names.get(fu) or "").strip()
+                wd = str(fallback_display_names.get(fu) or "").strip()
                 if wd:
                     m["from"] = wd
 
@@ -4022,7 +2092,7 @@ def _postprocess_full_messages(
             m["senderDisplayName"] = _resolve_sender_display_name(
                 sender_username=su,
                 sender_contact_rows=sender_contact_rows,
-                wcdb_display_names=wcdb_display_names,
+                fallback_display_names=fallback_display_names,
                 group_nicknames=group_nicknames,
             )
             avatar_url = base_url + _avatar_url_unified(
@@ -4054,7 +2124,7 @@ def _postprocess_full_messages(
                         "displayName": _resolve_sender_display_name(
                             sender_username=au,
                             sender_contact_rows=sender_contact_rows,
-                            wcdb_display_names=wcdb_display_names,
+                            fallback_display_names=fallback_display_names,
                             group_nicknames=group_nicknames,
                         ),
                         "avatar": base_url
@@ -4084,12 +2154,12 @@ def _postprocess_full_messages(
                 elif not qt:
                     title = _pick_display_name(qrow, qu)
                     if title == qu:
-                        wd = str(wcdb_display_names.get(qu) or "").strip()
+                        wd = str(fallback_display_names.get(qu) or "").strip()
                         if wd and wd != qu:
                             title = wd
                     m["quoteTitle"] = title
             elif not qt:
-                wd = str(wcdb_display_names.get(qu) or "").strip()
+                wd = str(fallback_display_names.get(qu) or "").strip()
                 m["quoteTitle"] = wd or qu
 
         # Media URL fallback: if CDN URLs missing, use local media endpoints.
@@ -4203,17 +2273,14 @@ def _postprocess_full_messages(
         _postprocess_special_message_content(
             message=m,
             sender_contact_rows=sender_contact_rows,
-            wcdb_display_names=wcdb_display_names,
+            fallback_display_names=fallback_display_names,
         )
 
 
 @router.get("/api/chat/accounts", summary="列出聊天账号")
 async def list_chat_accounts():
-    """列出可用于聊天预览的账号（direct WCDB + legacy decrypted 兼容）。"""
+    """列出可用于聊天预览的账号（本地解密快照目录）。"""
     contexts = list_chat_account_contexts()
-    for ctx in contexts:
-        if ctx.mode == "direct" and ctx.db_key_present:
-            SNS_REALTIME_AUTOSYNC.ensure_account(ctx.name, schedule_startup=True)
     accounts = [ctx.name for ctx in contexts]
     account_infos = [_chat_account_context_public(ctx) for ctx in contexts]
     switchable_accounts = [
@@ -4281,7 +2348,7 @@ def _clean_account_display_name(value: Any, fallback_username: str = "") -> str:
 
 
 def _read_account_profile_display_name(account_dir: Path, fallback_username: str) -> str:
-    """Read a persisted account nickname without probing/starting native WCDB."""
+    """Read a persisted account nickname without starting a native connection."""
     for filename in ("account.json", "_source.json"):
         try:
             value = json.loads((Path(account_dir) / filename).read_text(encoding="utf-8"))
@@ -4307,15 +2374,11 @@ def _resolve_account_self_display_name(
     native_wxid: str,
     *,
     snapshot_preferred: bool = False,
-    allow_native_connection: bool = False,
-    expected_db_storage_dir: str = "",
 ) -> str:
-    """Resolve the self nickname from cheap metadata or an existing WCDB handle.
+    """Resolve the self nickname from persisted metadata or the local contact snapshot.
 
-    `/api/chat/accounts` calls this with `allow_native_connection=False`, so
-    listing several accounts never opens one native handle per account.  The
-    account-info route may opt into a single lazy connection for the selected
-    account when no persisted/local name is available.
+    Reads the persisted profile row and contact.db only; no native connection is
+    opened.
     """
     account_path = Path(account_dir)
     username = str(native_wxid or account_path.name or "").strip()
@@ -4326,54 +2389,11 @@ def _resolve_account_self_display_name(
         except Exception:
             return ""
 
-    def _from_connection(connection: Any) -> str:
-        if connection is None:
-            return ""
-        try:
-            expected_root = str(expected_db_storage_dir or "").strip()
-            actual_root = str(getattr(connection, "db_storage_dir", "") or "").strip()
-            if expected_root and actual_root:
-                if Path(expected_root).expanduser().resolve() != Path(actual_root).expanduser().resolve():
-                    return ""
-            with connection.lock:
-                names = _wcdb_get_display_names(connection.handle, [username])
-                display_name = _clean_account_display_name(
-                    (names or {}).get(username),
-                    username,
-                )
-                if display_name:
-                    return display_name
-                return _from_contact_row(_wcdb_get_contact(connection.handle, username))
-        except Exception:
-            return ""
-
-    # A direct account may already have been connected by chat/realtime or by
-    # the avatar endpoint.  Reuse that handle, but never start one here unless
-    # the caller explicitly requested the selected-account lazy path.
-    if not snapshot_preferred:
-        try:
-            display_name = _from_connection(WCDB_REALTIME.get_connection(account_path.name))
-            if display_name:
-                return display_name
-        except Exception:
-            pass
-
-    if allow_native_connection and not snapshot_preferred:
-        try:
-            connection = WCDB_REALTIME.ensure_connected(account_path, timeout=2.0)
-            display_name = _from_connection(connection)
-            if display_name:
-                return display_name
-        except Exception:
-            pass
-
     display_name = _read_account_profile_display_name(account_path, username)
     if display_name:
         return display_name
 
-    # Imported snapshots expose contact.db but direct accounts may retain a
-    # stale decrypted copy from the prior source.  Never use that copy for a
-    # direct account; the native path above is the source of truth there.
+    # Imported snapshots expose contact.db; resolve the self display name from it.
     if snapshot_preferred:
         try:
             rows = _load_contact_rows(account_path / "contact.db", [username])
@@ -4387,8 +2407,6 @@ def _resolve_account_self_display_name(
 
 def _chat_account_context_public(
     ctx: Any,
-    *,
-    allow_native_display_name: bool = False,
 ) -> dict[str, Any]:
     account_dir = Path(ctx.account_dir)
     db_files = list_countable_database_names(account_dir)
@@ -4396,68 +2414,27 @@ def _chat_account_context_public(
         getattr(ctx, "prefers_decrypted_snapshot", False)
         or account_prefers_decrypted_snapshot(account_dir)
     )
-    realtime_status: dict[str, Any] = {}
-    if not snapshot_preferred:
-        try:
-            realtime_status = WCDB_REALTIME.get_status(account_dir)
-        except Exception as e:
-            realtime_status = {"error": str(e)}
-
     db_storage_path = "" if snapshot_preferred else str(getattr(ctx, "db_storage_path", "") or "").strip()
     wxid_dir = "" if snapshot_preferred else str(getattr(ctx, "wxid_dir", "") or "").strip()
-    realtime_db_storage = str(realtime_status.get("db_storage_dir") or "").strip()
-    realtime_session_db = str(realtime_status.get("session_db_path") or "").strip()
-    identity_status = dict(realtime_status)
-    identity_status["db_storage_dir"] = realtime_db_storage or db_storage_path
-    native_wxid = _wcdb_resolve_account_native_wxid(account_dir, identity_status)
-    data_source_path = realtime_db_storage or db_storage_path or wxid_dir or str(account_dir)
-    realtime_available = bool(
-        realtime_status.get("dll_present")
-        and realtime_status.get("key_present")
-        and realtime_db_storage
-        and realtime_session_db
-    )
+    # clean-room 下不再挂载旧 native 实时连接状态：这些字段恒为空/不可用，响应块保留契约字段。
+    realtime_db_storage = ""
+    realtime_session_db = ""
+    realtime_available = False
+    identity_status = {"db_storage_dir": db_storage_path}
+    native_wxid = resolve_account_native_wxid(account_dir, identity_status)
+    data_source_path = db_storage_path or wxid_dir or str(account_dir)
     self_display_name = _resolve_account_self_display_name(
         account_dir,
         native_wxid,
         snapshot_preferred=snapshot_preferred,
-        # Only make the selected-account lazy probe when the cheap status
-        # probe says the native components and source are usable. This avoids
-        # turning a missing broker into a cached connection failure.
-        allow_native_connection=(
-            allow_native_display_name
-            and realtime_available
-            and not bool(realtime_status.get("recent_failure"))
-        ),
-        expected_db_storage_dir=realtime_db_storage or db_storage_path,
     )
     has_decrypted_dbs = bool(getattr(ctx, "has_decrypted_dbs", False))
-    realtime_preferred = bool(db_storage_path or wxid_dir or realtime_db_storage)
-    recent_failure = bool(realtime_status.get("recent_failure"))
-    fallback_reason = str(realtime_status.get("failure_reason") or "").strip()
-    if realtime_preferred and not realtime_available and not fallback_reason:
-        fallback_reason = str(realtime_status.get("error") or "").strip()
-        if not fallback_reason:
-            if not realtime_status.get("dll_present"):
-                fallback_reason = "wechatdb native core 不可用"
-            elif not realtime_status.get("key_present"):
-                fallback_reason = "当前账号缺少可用的数据库密钥"
-            elif not realtime_db_storage:
-                fallback_reason = "无法定位微信 db_storage 数据目录"
-            elif not realtime_session_db:
-                fallback_reason = "找不到微信实时数据库 session.db"
-    fallback_active = bool(
-        has_decrypted_dbs
-        and realtime_preferred
-        and (recent_failure or not realtime_available)
-        and fallback_reason
-    )
-    active_source = "decrypted" if fallback_active or not realtime_preferred else "realtime"
+    # clean-room 下账号上下文恒走本地解密快照，不存在旧 native 实时源选择与兜底横幅。
     source_fallback = build_source_fallback_meta(
-        requested_source="realtime" if realtime_preferred else "decrypted",
-        active_source=active_source,
-        reason=fallback_reason if fallback_active else "",
-        retry_after_seconds=realtime_status.get("retry_after_seconds", 0),
+        requested_source="decrypted",
+        active_source="decrypted",
+        reason="",
+        retry_after_seconds=0,
     )
 
     return {
@@ -4472,7 +2449,7 @@ def _chat_account_context_public(
         "nickname": self_display_name,
         "displayName": self_display_name,
         "mode": getattr(ctx, "mode", "unknown"),
-        "defaultSource": active_source,
+        "defaultSource": "decrypted",
         "path": data_source_path,
         "dataSourcePath": data_source_path,
         "accountDir": str(account_dir),
@@ -4481,7 +2458,7 @@ def _chat_account_context_public(
         "hasDecryptedDbs": has_decrypted_dbs,
         "database_count": len(db_files),
         "databases": db_files,
-        "dbKeyPresent": bool(getattr(ctx, "db_key_present", False) or realtime_status.get("key_present")),
+        "dbKeyPresent": bool(getattr(ctx, "db_key_present", False)),
         "imageKeyPresent": bool(getattr(ctx, "image_key_present", False)),
         "imageXorKeyPresent": bool(getattr(ctx, "image_xor_key_present", False)),
         "imageAesKeyPresent": bool(getattr(ctx, "image_aes_key_present", False)),
@@ -4491,21 +2468,21 @@ def _chat_account_context_public(
         "keysUpdatedAt": str(getattr(ctx, "keys_updated_at", "") or ""),
         "realtimeAvailable": bool(realtime_available),
         "realtime": {
-            "available": bool(realtime_available),
-            "connected": bool(realtime_status.get("connected")),
+            "available": realtime_available,
+            "connected": False,
             "nativeWxid": native_wxid,
-            "dllPresent": bool(realtime_status.get("dll_present")),
-            "keyPresent": bool(realtime_status.get("key_present")),
+            "dllPresent": False,
+            "keyPresent": False,
             "dbStorageDir": realtime_db_storage,
             "sessionDbPath": realtime_session_db,
-            "error": str(realtime_status.get("error") or ""),
-            "recentFailure": recent_failure,
-            "failureReason": str(realtime_status.get("failure_reason") or ""),
-            "retryAfterSeconds": int(realtime_status.get("retry_after_seconds") or 0),
+            "error": "",
+            "recentFailure": False,
+            "failureReason": "",
+            "retryAfterSeconds": 0,
         },
         "dataSourceStatus": {
-            "preferredSource": "realtime" if realtime_preferred else "decrypted",
-            "activeSource": active_source,
+            "preferredSource": "decrypted",
+            "activeSource": "decrypted",
             "fallbackActive": bool(source_fallback.get("sourceFallback")),
             "reason": str(source_fallback.get("sourceFallbackReason") or ""),
             "message": str(source_fallback.get("sourceFallbackMessage") or ""),
@@ -4527,7 +2504,7 @@ def get_chat_account_info(account: Optional[str] = None):
     except Exception:
         session_updated_at = 0
 
-    info = _chat_account_context_public(ctx, allow_native_display_name=True)
+    info = _chat_account_context_public(ctx)
     if not session_updated_at:
         try:
             rt_session_db = Path(str((info.get("realtime") or {}).get("sessionDbPath") or ""))
@@ -4590,16 +2567,7 @@ def _delete_chat_account(account: str):
         pass
     account_dirs_to_remove = list(dict.fromkeys(account_dirs_to_remove))
 
-    # Best-effort: close realtime connections first, otherwise Windows may keep db files locked.
-    for cleanup_name in cleanup_account_names:
-        try:
-            WCDB_REALTIME.disconnect(cleanup_name)
-        except Exception:
-            pass
-
     with _REALTIME_SYNC_MU:
-        for cleanup_name in cleanup_account_names:
-            _REALTIME_SYNC_ALL_LOCKS.pop(cleanup_name, None)
         stale_lock_keys = [
             k
             for k in _REALTIME_SYNC_LOCKS.keys()
@@ -4714,142 +2682,54 @@ def list_chat_sessions(
     )
     trace("request:start")
 
-    rt_conn = None
     rows: list[Any]
-    if source_norm == "realtime":
-        trace_id = f"rt-sessions-{int(time.time() * 1000)}-{threading.get_ident()}"
-        logger.info(
-            "[%s] list_sessions realtime start account=%s limit=%s include_hidden=%s include_official=%s preview=%s",
-            trace_id,
-            account_dir.name,
-            int(limit),
-            bool(include_hidden),
-            bool(include_official),
-            str(preview or ""),
-        )
+    session_db_path = account_dir / "session.db"
+    sconn = sqlite3.connect(str(session_db_path))
+    sconn.row_factory = sqlite3.Row
+    try:
         try:
-            logger.info("[%s] ensure wcdb connected account=%s", trace_id, account_dir.name)
-            conn = WCDB_REALTIME.ensure_connected(account_dir)
-            rt_conn = conn
-            logger.info("[%s] wcdb connected account=%s handle=%s", trace_id, account_dir.name, int(conn.handle))
-            logger.info("[%s] wcdb_get_sessions account=%s", trace_id, account_dir.name)
-            wcdb_t0 = time.perf_counter()
-            with conn.lock:
-                raw = _wcdb_get_sessions(conn.handle)
-            wcdb_ms = (time.perf_counter() - wcdb_t0) * 1000.0
-            logger.info(
-                "[%s] wcdb_get_sessions done account=%s sessions=%s ms=%.1f",
-                trace_id,
-                account_dir.name,
-                len(raw or []),
-                wcdb_ms,
-            )
-        except Exception as e:
-            logger.warning(
-                "[%s] list_sessions realtime failed account=%s error=%s",
-                trace_id,
-                account_dir.name,
-                e,
-            )
-            if not _decrypted_sessions_available(account_dir):
-                raise HTTPException(status_code=400, detail=str(e))
-            source_norm = "decrypted"
-            source_fallback_reason = str(e)
-            rt_conn = None
-            trace("realtime:fallback", error=str(e), fallbackSource="decrypted")
-        else:
-            norm: list[dict[str, Any]] = []
-            for item in raw:
-                if not isinstance(item, dict):
-                    continue
-                uname = str(item.get("username") or item.get("user_name") or item.get("UserName") or "").strip()
-                if not uname:
-                    continue
-                norm.append(
-                    {
-                        "username": uname,
-                        "name": _session_row_name(item),
-                        "unread_count": item.get("unread_count", item.get("unreadCount", 0)),
-                        "is_hidden": item.get("is_hidden", item.get("isHidden", 0)),
-                        "summary": item.get("summary", ""),
-                        "draft": item.get("draft", ""),
-                        "last_timestamp": item.get("last_timestamp", item.get("lastTimestamp", 0)),
-                        "sort_timestamp": item.get("sort_timestamp", item.get("sortTimestamp", item.get("last_timestamp", 0))),
-                        "last_msg_type": item.get("last_msg_type", item.get("lastMsgType", 0)),
-                        "last_msg_sub_type": item.get("last_msg_sub_type", item.get("lastMsgSubType", 0)),
-                        # Keep these fields so group session previews can render "sender: content" without
-                        # crashing (realtime rows are dicts, not sqlite Rows).
-                        "last_msg_sender": item.get("last_msg_sender", item.get("lastMsgSender", "")),
-                        "last_sender_display_name": item.get(
-                            "last_sender_display_name",
-                            item.get("lastSenderDisplayName", ""),
-                        ),
-                        "last_msg_locald_id": item.get(
-                            "last_msg_locald_id",
-                            item.get("lastMsgLocaldId", item.get("lastMsgLocalId", 0)),
-                        ),
-                    }
-                )
-
-            def _ts(v: Any) -> int:
-                try:
-                    return int(v or 0)
-                except Exception:
-                    return 0
-
-            norm.sort(key=lambda r: _ts(r.get("sort_timestamp")), reverse=True)
-            rows = norm
-            logger.info("[%s] list_sessions realtime normalized account=%s rows=%s", trace_id, account_dir.name, len(rows))
-
-    if source_norm != "realtime":
-        session_db_path = account_dir / "session.db"
-        sconn = sqlite3.connect(str(session_db_path))
-        sconn.row_factory = sqlite3.Row
-        try:
-            try:
-                rows = sconn.execute(
-                    """
-                    SELECT
-                        username,
-                        unread_count,
-                        is_hidden,
-                        summary,
-                        draft,
-                        last_timestamp,
-                        sort_timestamp,
-                        last_msg_locald_id,
-                        last_msg_type,
-                        last_msg_sub_type,
-                        last_msg_sender,
-                        last_sender_display_name
-                    FROM SessionTable
-                    ORDER BY sort_timestamp DESC
-                    """
-                ).fetchall()
-            except sqlite3.OperationalError:
-                rows = sconn.execute(
-                    """
-                    SELECT
-                        username,
-                        unread_count,
-                        is_hidden,
-                        summary,
-                        draft,
-                        last_timestamp,
-                        sort_timestamp,
-                        last_msg_type,
-                        last_msg_sub_type
-                    FROM SessionTable
-                    ORDER BY sort_timestamp DESC
-                    """
-                ).fetchall()
-        finally:
-            sconn.close()
+            rows = sconn.execute(
+                """
+                SELECT
+                    username,
+                    unread_count,
+                    is_hidden,
+                    summary,
+                    draft,
+                    last_timestamp,
+                    sort_timestamp,
+                    last_msg_locald_id,
+                    last_msg_type,
+                    last_msg_sub_type,
+                    last_msg_sender,
+                    last_sender_display_name
+                FROM SessionTable
+                ORDER BY sort_timestamp DESC
+                """
+            ).fetchall()
+        except sqlite3.OperationalError:
+            rows = sconn.execute(
+                """
+                SELECT
+                    username,
+                    unread_count,
+                    is_hidden,
+                    summary,
+                    draft,
+                    last_timestamp,
+                    sort_timestamp,
+                    last_msg_type,
+                    last_msg_sub_type
+                FROM SessionTable
+                ORDER BY sort_timestamp DESC
+                """
+            ).fetchall()
+    finally:
+        sconn.close()
 
     trace(
         "rows:loaded",
         rawCount=len(rows or []),
-        realtime=bool(source_norm == "realtime"),
     )
 
     filtered: list[Any] = []
@@ -4869,13 +2749,10 @@ def list_chat_sessions(
     )
 
     raw_usernames = [str(_session_row_get(r, "username", "") or "").strip() for r in filtered]
-    if source_norm != "realtime":
-        try:
-            session_last_meta = load_snapshot_last_message_meta(account_dir)
-        except Exception:
-            logger.exception("[sessions.list] local message snapshot scan failed")
-            session_last_meta = _load_session_last_message_meta(account_dir, raw_usernames)
-    else:
+    try:
+        session_last_meta = load_snapshot_last_message_meta(account_dir)
+    except Exception:
+        logger.exception("[sessions.list] local message snapshot scan failed")
         session_last_meta = _load_session_last_message_meta(account_dir, raw_usernames)
     trace(
         "session-last-message:loaded",
@@ -4932,10 +2809,7 @@ def list_chat_sessions(
         )
         try:
             group_rows = []
-            if rt_conn is not None:
-                with rt_conn.lock:
-                    group_rows = _wcdb_exec_query(rt_conn.handle, kind="contact", path=None, sql=group_sql)
-            elif contact_db_path.exists():
+            if contact_db_path.exists():
                 group_conn = sqlite3.connect(str(contact_db_path))
                 group_conn.row_factory = sqlite3.Row
                 try:
@@ -4958,37 +2832,12 @@ def list_chat_sessions(
         localAvatarCount=len(local_avatar_usernames),
     )
 
-    # Some sessions (notably enterprise groups / openim-related IDs) may be missing from decrypted contact.db.
-    # Only unresolved display names need the native fallback; avatars use the unified endpoint below.
-    wcdb_display_names: dict[str, str] = {}
-    try:
-        need_display: list[str] = []
-        for u in usernames:
-            if not u:
-                continue
-            row = contact_rows.get(u)
-            if _pick_display_name(row, u) == u:
-                need_display.append(u)
-
-        need_display = list(dict.fromkeys(need_display))
-        if need_display and not account_prefers_decrypted_snapshot(account_dir):
-            wcdb_conn = rt_conn
-            if wcdb_conn is None:
-                status = WCDB_REALTIME.get_status(account_dir)
-                can_connect = bool(status.get("dll_present")) and bool(status.get("key_present")) and bool(
-                    status.get("session_db_path")
-                )
-                if can_connect:
-                    wcdb_conn = WCDB_REALTIME.ensure_connected(account_dir)
-            if wcdb_conn is not None:
-                with wcdb_conn.lock:
-                    wcdb_display_names = _wcdb_get_display_names(wcdb_conn.handle, need_display)
-    except Exception:
-        wcdb_display_names = {}
+    # Display names are resolved from decrypted contact.db only.
+    fallback_display_names: dict[str, str] = {}
 
     trace(
-        "wcdb-fallback:loaded",
-        displayNameCount=len(wcdb_display_names),
+        "fallback:loaded",
+        displayNameCount=len(fallback_display_names),
         avatarUrlCount=0,
     )
 
@@ -4997,9 +2846,6 @@ def list_chat_sessions(
         preview_mode = "latest"
     if preview_mode == "index":
         preview_mode = "latest"
-    if source_norm == "realtime" and preview_mode in {"latest", "db"}:
-        # Decrypted caches may be stale; prefer session summary in realtime mode.
-        preview_mode = "session"
 
     last_previews: dict[str, str] = {}
     if preview_mode == "latest":
@@ -5058,17 +2904,6 @@ def list_chat_sessions(
         if sender_username and sender_username not in group_sender_display_names:
             unresolved.append(sender_username)
     unresolved = list(dict.fromkeys(unresolved))
-    if unresolved and not account_prefers_decrypted_snapshot(account_dir):
-        try:
-            wcdb_conn = rt_conn or WCDB_REALTIME.ensure_connected(account_dir)
-            with wcdb_conn.lock:
-                wcdb_names = _wcdb_get_display_names(wcdb_conn.handle, unresolved)
-            for sender_username in unresolved:
-                wcdb_name = str(wcdb_names.get(sender_username) or "").strip()
-                if wcdb_name and wcdb_name != sender_username:
-                    group_sender_display_names[sender_username] = wcdb_name
-        except Exception:
-            pass
 
     trace(
         "previews:resolved",
@@ -5088,19 +2923,14 @@ def list_chat_sessions(
         latest_meta_preview = str(latest_meta.get("preview") or "").strip()
         c_row = contact_rows.get(username)
 
-        realtime_name = _session_row_name(r)
         display_name = _pick_display_name(c_row, username)
-        wd = str(wcdb_display_names.get(username) or "").strip()
-        if source_norm == "realtime" and wd and wd != username:
-            display_name = wd
-        elif source_norm == "realtime" and username.endswith("@chatroom") and realtime_name and realtime_name != username:
-            display_name = realtime_name
-        elif display_name == username:
+        wd = str(fallback_display_names.get(username) or "").strip()
+        if display_name == username:
             if wd and wd != username:
                 display_name = wd
 
         # Prefer local head_image avatars when available: decrypted contact.db URLs can be stale
-        # (or hotlink-protected for browsers). WCDB realtime (when available) is the next best.
+        # (or hotlink-protected for browsers). The realtime feed (when available) is the next best.
         avatar_url = base_url + _avatar_url_unified(
             account_dir=account_dir,
             username=username,
@@ -5178,7 +3008,7 @@ def list_chat_sessions(
             sender_display_names=group_sender_display_names,
         )
         if str(username or "").endswith("@chatroom") and str(last_message or "") and not str(last_message).startswith("[草稿]"):
-            # Prefer group card nickname when available. In realtime mode, WCDB session rows can provide
+            # Prefer group card nickname when available. In realtime mode, session rows can provide
             # `last_sender_display_name`, but we may still get a summary that doesn't include "sender:".
             # Also guard against URL schemes like "https://..." being mis-parsed as "https: //...".
             raw_sender_display = ""
@@ -5249,7 +3079,7 @@ def _resolve_message_self_rowid(
     rowid, matched_username = resolve_account_self_rowid(conn, account_dir)
     if rowid is not None:
         return rowid, matched_username
-    native_username = _wcdb_resolve_account_native_wxid(account_dir)
+    native_username = resolve_account_native_wxid(account_dir)
     if not native_username:
         return rowid, matched_username
     native_rowid, native_match = resolve_account_self_rowid(
@@ -5853,181 +3683,6 @@ def _collect_chat_messages(
     return merged, has_more_any, sender_usernames, quote_usernames, pat_usernames
 
 
-def _connect_realtime_for_chat_source(
-    *,
-    account_dir: Path,
-    source_requested: str,
-) -> tuple[str, Any | None, str]:
-    """Return (resolved_source, connection, error_message)."""
-
-    source_norm = _resolve_chat_source_for_account(source_requested, account_dir)
-    if source_norm != "realtime":
-        return source_norm, None, ""
-    try:
-        return "realtime", WCDB_REALTIME.ensure_connected(account_dir), ""
-    except WCDBRealtimeError as e:
-        if _decrypted_messages_available(account_dir):
-            return "decrypted", None, str(e)
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        if _decrypted_messages_available(account_dir):
-            return "decrypted", None, str(e)
-        raise HTTPException(status_code=400, detail=str(e))
-
-
-def _fetch_realtime_message_rows(
-    *,
-    rt_conn: Any,
-    username: str,
-    max_scan: int = 50000,
-    stop_before_ts: Optional[int] = None,
-    stop_after_local_id: Optional[int] = None,
-    min_rows_after_anchor: int = 0,
-) -> tuple[list[dict[str, Any]], bool, int]:
-    """Fetch newest-first live WCDB rows and normalize them for the chat render helpers."""
-
-    max_scan = max(1, min(int(max_scan or 0), 200000))
-    batch_size = min(1000, max_scan)
-    offset = 0
-    scanned = 0
-    rows: list[dict[str, Any]] = []
-    truncated = False
-    found_anchor_index: Optional[int] = None
-
-    while scanned < max_scan:
-        take = min(batch_size, max_scan - scanned)
-        with rt_conn.lock:
-            raw_rows = _wcdb_get_messages(rt_conn.handle, username, limit=take, offset=offset)
-        if not raw_rows:
-            break
-
-        scanned += len(raw_rows)
-        offset += len(raw_rows)
-        batch_norm: list[dict[str, Any]] = []
-        for item in raw_rows:
-            if not isinstance(item, dict):
-                continue
-            norm = _normalize_realtime_message_item(item)
-            if int(norm.get("local_id") or 0) <= 0:
-                continue
-            if stop_after_local_id is not None and int(norm.get("local_id") or 0) == int(stop_after_local_id):
-                found_anchor_index = len(rows) + len(batch_norm)
-            batch_norm.append(norm)
-
-        rows.extend(batch_norm)
-
-        if stop_after_local_id is not None and found_anchor_index is not None:
-            # get_messages returns newest-first. Once we have the anchor and enough older rows after it,
-            # the requested chronological context window can be rendered without scanning the whole chat.
-            if len(rows) >= int(found_anchor_index) + int(min_rows_after_anchor) + 1:
-                break
-
-        if stop_before_ts is not None and batch_norm:
-            newest_in_batch = max(int(r.get("create_time") or 0) for r in batch_norm)
-            if newest_in_batch < int(stop_before_ts):
-                break
-
-        if len(raw_rows) < take:
-            break
-
-    if scanned >= max_scan:
-        truncated = True
-    return rows, truncated, scanned
-
-
-def _fetch_realtime_message_rows_via_exec(
-    *,
-    rt_conn: Any,
-    account_dir: Path,
-    username: str,
-    take: int,
-) -> tuple[list[dict[str, Any]], bool, Optional[Path], str, Optional[int]]:
-    db_storage_dir = _resolve_account_db_storage_dir(account_dir)
-    batch = _shared_fetch_realtime_rows_via_exec(
-        rt_conn=rt_conn,
-        account_dir=account_dir,
-        username=username,
-        take=take,
-        db_storage_dir=db_storage_dir,
-        exec_query=_wcdb_exec_query,
-        normalize_item=_normalize_realtime_message_item,
-    )
-    return batch.rows, batch.has_more, batch.db_path, batch.table_name, batch.my_rowid
-
-
-def _fetch_realtime_message_anchor_via_exec(
-    *,
-    rt_conn: Any,
-    account_dir: Path,
-    username: str,
-    start_time: Optional[int] = None,
-    end_time: Optional[int] = None,
-):
-    return _shared_fetch_realtime_anchor_via_exec(
-        rt_conn=rt_conn,
-        username=username,
-        db_storage_dir=_resolve_account_db_storage_dir(account_dir),
-        exec_query=_wcdb_exec_query,
-        start_time=start_time,
-        end_time=end_time,
-    )
-
-
-def _fetch_realtime_message_context_via_exec(
-    *,
-    rt_conn: Any,
-    account_dir: Path,
-    username: str,
-    anchor_db_stem: str,
-    anchor_table_name: str,
-    anchor_local_id: int,
-    before: int,
-    after: int,
-):
-    return _shared_fetch_realtime_context_via_exec(
-        rt_conn=rt_conn,
-        account_dir=account_dir,
-        username=username,
-        anchor_db_stem=anchor_db_stem,
-        anchor_table_name=anchor_table_name,
-        anchor_local_id=anchor_local_id,
-        before=before,
-        after=after,
-        db_storage_dir=_resolve_account_db_storage_dir(account_dir),
-        exec_query=_wcdb_exec_query,
-        normalize_item=_normalize_realtime_message_item,
-    )
-
-
-def _fetch_realtime_message_rows_via_cursor(
-    *,
-    rt_conn: Any,
-    username: str,
-    take: int,
-) -> tuple[list[dict[str, Any]], bool]:
-    batch = _shared_fetch_realtime_rows_via_cursor(
-        rt_conn=rt_conn,
-        username=username,
-        take=take,
-        open_cursor=_wcdb_open_message_cursor,
-        fetch_batch=_wcdb_fetch_message_batch,
-        close_cursor=_wcdb_close_message_cursor,
-        normalize_item=_normalize_realtime_message_item,
-    )
-    return batch.rows, batch.has_more
-
-
-def _sort_realtime_rows_chronological(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return sorted(
-        rows,
-        key=lambda r: (
-            int(r.get("create_time") or 0),
-            int(r.get("sort_seq") or 0),
-            int(r.get("local_id") or 0),
-        ),
-    )
-
-
 def _parse_message_anchor_local_id(anchor_id: str) -> tuple[str, str, int]:
     parts = str(anchor_id or "").split(":", 2)
     if len(parts) != 3:
@@ -6073,59 +3728,49 @@ def get_chat_message_daily_counts(
     try:
         account_dir = _resolve_account_dir(account)
         source_requested = _normalize_chat_source(source)
-        source_norm, rt_conn, rt_error = _connect_realtime_for_chat_source(
-            account_dir=account_dir,
-            source_requested=source_requested,
-        )
+        source_norm = _resolve_chat_source_for_account(source_requested, account_dir)
+        rt_error = ""
         log_perf("source:resolved", source=source_norm)
         counts: dict[str, int] = {}
-        if source_norm == "realtime":
-            counts = _shared_fetch_realtime_daily_counts_via_exec(
-                rt_conn=rt_conn, username=username,
-                db_storage_dir=_resolve_account_db_storage_dir(account_dir),
-                exec_query=_wcdb_exec_query, start_time=start_ts, end_time=end_ts,
-                timings=metrics,
-            )
-        else:
+        metrics["stage"] = "discovery"
+        discovery_started = time.perf_counter()
+        db_paths = _iter_message_db_paths(account_dir)
+        metrics["discoveryMs"] += (time.perf_counter() - discovery_started) * 1000
+        metrics["candidateDatabases"] = len(db_paths)
+        for db_path in db_paths:
             metrics["stage"] = "discovery"
             discovery_started = time.perf_counter()
-            db_paths = _iter_message_db_paths(account_dir)
-            metrics["discoveryMs"] += (time.perf_counter() - discovery_started) * 1000
-            metrics["candidateDatabases"] = len(db_paths)
-            for db_path in db_paths:
-                metrics["stage"] = "discovery"
-                discovery_started = time.perf_counter()
-                # 只读打开，分库丢失时不能创建空库并返回错误的零计数。
-                conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+            # 只读打开，分库丢失时不能创建空库并返回错误的零计数。
+            conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+            try:
                 try:
-                    try:
-                        table_name = _resolve_msg_table_name(conn, username)
-                        if not table_name:
-                            continue
-                        quoted_table = _quote_ident(table_name)
-                        columns = conn.execute(f"PRAGMA table_info({quoted_table})").fetchall()
-                        time_type = next((str(col[2]).upper() for col in columns if str(col[1]).lower() == "create_time"), "")
-                        time_expr = "create_time" if "INT" in time_type else "CAST(create_time AS INTEGER)"
-                    finally:
-                        metrics["discoveryMs"] += (time.perf_counter() - discovery_started) * 1000
-                    metrics["stage"] = "aggregate"
-                    aggregate_started = time.perf_counter()
-                    try:
-                        rows = conn.execute(
-                            f"SELECT strftime('%Y-%m-%d', {time_expr}, 'unixepoch', 'localtime') AS day, "
-                            f"COUNT(*) AS c FROM {quoted_table} "
-                            f"WHERE {time_expr} >= ? AND {time_expr} < ? GROUP BY day",
-                            (int(start_ts), int(end_ts)),
-                        ).fetchall()
-                        metrics["returnedRows"] = metrics.get("returnedRows", 0) + len(rows)
-                        for day, count in rows:
-                            if not day or int(count) <= 0:
-                                raise ValueError("Invalid daily count")
-                            counts[str(day)] = counts.get(str(day), 0) + int(count)
-                    finally:
-                        metrics["aggregateMs"] += (time.perf_counter() - aggregate_started) * 1000
+                    table_name = _resolve_msg_table_name(conn, username)
+                    if not table_name:
+                        continue
+                    quoted_table = _quote_ident(table_name)
+                    columns = conn.execute(f"PRAGMA table_info({quoted_table})").fetchall()
+                    time_type = next((str(col[2]).upper() for col in columns if str(col[1]).lower() == "create_time"), "")
+                    time_expr = "create_time" if "INT" in time_type else "CAST(create_time AS INTEGER)"
                 finally:
-                    conn.close()
+                    metrics["discoveryMs"] += (time.perf_counter() - discovery_started) * 1000
+                metrics["stage"] = "aggregate"
+                aggregate_started = time.perf_counter()
+                try:
+                    rows = conn.execute(
+                        f"SELECT strftime('%Y-%m-%d', {time_expr}, 'unixepoch', 'localtime') AS day, "
+                        f"COUNT(*) AS c FROM {quoted_table} "
+                        f"WHERE {time_expr} >= ? AND {time_expr} < ? GROUP BY day",
+                        (int(start_ts), int(end_ts)),
+                    ).fetchall()
+                    metrics["returnedRows"] = metrics.get("returnedRows", 0) + len(rows)
+                    for day, count in rows:
+                        if not day or int(count) <= 0:
+                            raise ValueError("Invalid daily count")
+                        counts[str(day)] = counts.get(str(day), 0) + int(count)
+                finally:
+                    metrics["aggregateMs"] += (time.perf_counter() - aggregate_started) * 1000
+            finally:
+                conn.close()
         metrics["stage"] = "complete"
         log_perf("response:ready", **metrics, source=source_norm, activeDays=len(counts))
     except HTTPException:
@@ -6144,7 +3789,6 @@ def get_chat_message_daily_counts(
         "account": account_dir.name,
         "username": username,
         "source": source_norm,
-        **({"scanLimited": False, "scannedMessages": 0} if source_norm == "realtime" else {}),
         **_chat_source_fallback_meta(
             account_dir=account_dir,
             requested_source=source_requested,
@@ -6188,90 +3832,8 @@ def get_chat_message_anchor(
 
     account_dir = _resolve_account_dir(account)
     source_requested = _normalize_chat_source(source)
-    source_norm, rt_conn, rt_error = _connect_realtime_for_chat_source(
-        account_dir=account_dir,
-        source_requested=source_requested,
-    )
-
-    if source_norm == "realtime":
-        rows: list[dict[str, Any]] = []
-        scan_limited = False
-        scanned = 0
-        exec_anchor = None
-        try:
-            exec_anchor = _fetch_realtime_message_anchor_via_exec(
-                rt_conn=rt_conn,
-                account_dir=account_dir,
-                username=username,
-                start_time=start_ts if kind_norm == "day" else None,
-                end_time=end_ts if kind_norm == "day" else None,
-            )
-        except Exception as exc:
-            logger.debug(
-                "[chat.anchor] realtime exec query failed account=%s username=%s kind=%s error=%s",
-                account_dir.name,
-                username,
-                kind_norm,
-                str(exc),
-            )
-
-        if exec_anchor is not None and bool(exec_anchor.authoritative):
-            rows = list(exec_anchor.rows or [])
-            scanned = len(rows)
-        else:
-            rows, scan_limited, scanned = _fetch_realtime_message_rows(
-                rt_conn=rt_conn,
-                username=username,
-                max_scan=200000,
-                stop_before_ts=start_ts if kind_norm == "day" else None,
-            )
-        best_row: Optional[dict[str, Any]] = None
-        best_key: Optional[tuple[int, int, int]] = None
-        for row in rows:
-            try:
-                local_id = int(row.get("local_id") or 0)
-                create_time = int(row.get("create_time") or 0)
-                sort_seq = int(row.get("sort_seq") or 0)
-            except Exception:
-                continue
-            if local_id <= 0:
-                continue
-            if kind_norm == "day" and not (int(start_ts or 0) <= create_time < int(end_ts or 0)):
-                continue
-            key = (int(create_time), int(sort_seq), int(local_id))
-            if best_key is None or key < best_key:
-                best_key = key
-                best_row = row
-
-        if best_row is None:
-            return {
-                "status": "empty",
-                "anchorId": "",
-                "source": "realtime",
-                "scanLimited": bool(scan_limited),
-                "scannedMessages": int(scanned),
-            }
-
-        local_id = int(best_row.get("local_id") or 0)
-        create_time = int(best_row.get("create_time") or 0)
-        anchor_db_path = str(best_row.get("_db_path") or "").strip()
-        anchor_db_stem = Path(anchor_db_path).stem if anchor_db_path else _realtime_message_db_path(account_dir).stem
-        anchor_table_name = str(best_row.get("table_name") or "").strip() or _realtime_message_table_name(username)
-        anchor_id = f"{anchor_db_stem}:{anchor_table_name}:{local_id}"
-        resp: dict[str, Any] = {
-            "status": "success",
-            "account": account_dir.name,
-            "username": username,
-            "source": "realtime",
-            "kind": kind_norm,
-            "anchorId": anchor_id,
-            "createTime": int(create_time),
-            "scanLimited": bool(scan_limited),
-            "scannedMessages": int(scanned),
-        }
-        if date_norm is not None:
-            resp["date"] = date_norm
-        return resp
+    source_norm = _resolve_chat_source_for_account(source_requested, account_dir)
+    rt_error = ""
 
     db_paths = _iter_message_db_paths(account_dir)
 
@@ -6443,20 +4005,18 @@ def list_chat_messages(
     )
     trace("request:start")
 
-    db_paths: list[Path] = []
-    if source_norm != "realtime":
-        db_paths = _iter_message_db_paths(account_dir)
-        if not db_paths:
-            trace("response:error", reason="no-message-dbs")
-            return {
-                "status": "error",
-                "account": account_dir.name,
-                "username": username,
-                "source": source_norm,
-                "total": 0,
-                "messages": [],
-                "message": "No message databases found for this account.",
-            }
+    db_paths = _iter_message_db_paths(account_dir)
+    if not db_paths:
+        trace("response:error", reason="no-message-dbs")
+        return {
+            "status": "error",
+            "account": account_dir.name,
+            "username": username,
+            "source": source_norm,
+            "total": 0,
+            "messages": [],
+            "message": "No message databases found for this account.",
+        }
 
     resource_conn: Optional[sqlite3.Connection] = None
     resource_chat_id: Optional[int] = None
@@ -6510,134 +4070,76 @@ def list_chat_messages(
     pat_usernames: set[str] = set()
     has_more_any = False
 
-    if source_norm == "realtime":
-        try:
-            rt_conn = WCDB_REALTIME.ensure_connected(account_dir)
-        except Exception as e:
-            trace("realtime:error", error=str(e))
-            if not _decrypted_messages_available(account_dir):
-                raise HTTPException(status_code=400, detail=str(e))
-            source_norm = "decrypted"
-            source_fallback_reason = str(e)
-            db_paths = _iter_message_db_paths(account_dir)
-            trace("realtime:fallback", error=str(e), fallbackSource="decrypted")
-
-    if source_norm == "realtime":
-        # Realtime mode: fetch from newest (offset handled after render_type filtering).
-        table_name = _realtime_message_table_name(username)
-        rt_db_path = _realtime_message_db_path(account_dir)
-        my_rowid_realtime: Optional[int] = None
-        used_exec_query = False
-        used_cursor = False
-
-        while True:
-            probe = int(scan_take) + 1
-            if probe <= 0:
-                probe = 1
-            if probe > 50000:
-                probe = 50000
-
-            norm_rows: list[dict[str, Any]] = []
-            try:
-                (
-                    norm_rows,
-                    has_more_any,
-                    exec_db_path,
-                    exec_table_name,
-                    my_rowid_realtime,
-                ) = _fetch_realtime_message_rows_via_exec(
-                    rt_conn=rt_conn,
-                    account_dir=account_dir,
-                    username=username,
-                    take=int(scan_take),
-                )
-                if exec_db_path is not None:
-                    used_exec_query = True
-                    rt_db_path = exec_db_path
-                    table_name = exec_table_name or table_name
-                else:
-                    used_exec_query = False
-            except Exception as e:
-                trace("realtime:exec-query:error", error=str(e))
-                norm_rows = []
-                used_exec_query = False
-
-            used_cursor = False
-            if not used_exec_query:
-                try:
-                    norm_rows, has_more_any = _fetch_realtime_message_rows_via_cursor(
-                        rt_conn=rt_conn,
-                        username=username,
-                        take=int(scan_take),
-                    )
-                    used_cursor = bool(norm_rows)
-                except Exception as e:
-                    trace("realtime:cursor:error", error=str(e))
-                    norm_rows = []
-                    used_cursor = False
-
-            if not used_exec_query and not used_cursor:
-                with rt_conn.lock:
-                    raw_rows = _wcdb_get_messages(rt_conn.handle, username, limit=probe, offset=0)
-                has_more_any = len(raw_rows) > int(scan_take)
-                raw_rows = raw_rows[: int(scan_take)] if int(scan_take) > 0 else []
-                norm_rows = [_normalize_realtime_message_item(r) for r in raw_rows if isinstance(r, dict)]
-
-            merged = []
-            sender_usernames = []
-            quote_usernames = []
-            pat_usernames = set()
-
-            _append_full_messages_from_rows(
-                merged=merged,
-                sender_usernames=sender_usernames,
-                quote_usernames=quote_usernames,
-                pat_usernames=pat_usernames,
-                rows=norm_rows,
-                db_path=rt_db_path,
-                table_name=table_name,
-                username=username,
-                account_dir=account_dir,
-                is_group=bool(username.endswith("@chatroom")),
-                my_rowid=my_rowid_realtime if used_exec_query else None,
-                resource_conn=resource_conn,
-                resource_chat_id=resource_chat_id,
-                self_username=_wcdb_resolve_account_native_wxid(account_dir, rt_conn),
-            )
-
-            if progressive_filter:
-                break
-
-            if want_types is not None:
-                merged = [m for m in merged if _normalize_render_type_key(m.get("renderType")) in want_types]
-
-            if want_types is None:
-                break
-            if (len(merged) >= (int(offset) + int(limit))) or (not has_more_any):
-                break
-
-            next_take = scan_take * 2 if scan_take > 0 else (int(limit) + int(offset))
-            if next_take <= scan_take:
-                break
-            if next_take > 50000:
-                next_take = 50000
-            scan_take = next_take
-
-    else:
+    if not db_paths:
+        db_paths = _iter_message_db_paths(account_dir)
         if not db_paths:
-            db_paths = _iter_message_db_paths(account_dir)
-            if not db_paths:
-                trace("response:error", reason="no-message-dbs")
-                return {
-                    "status": "error",
-                    "account": account_dir.name,
-                    "username": username,
-                    "source": source_norm,
-                    "total": 0,
-                    "messages": [],
-                    "message": "No message databases found for this account.",
-                }
-        while True:
+            trace("response:error", reason="no-message-dbs")
+            return {
+                "status": "error",
+                "account": account_dir.name,
+                "username": username,
+                "source": source_norm,
+                "total": 0,
+                "messages": [],
+                "message": "No message databases found for this account.",
+            }
+    while True:
+        (
+            merged,
+            has_more_any,
+            sender_usernames,
+            quote_usernames,
+            pat_usernames,
+        ) = _collect_chat_messages(
+            username=username,
+            account_dir=account_dir,
+            db_paths=db_paths,
+            resource_conn=resource_conn,
+            resource_chat_id=resource_chat_id,
+            take=scan_take,
+            want_types=None if progressive_filter else want_types,
+        )
+
+        if progressive_filter:
+            break
+
+        if want_types is None:
+            break
+
+        if (len(merged) >= (int(offset) + int(limit))) or (not has_more_any):
+            break
+
+        next_take = scan_take * 2 if scan_take > 0 else (int(limit) + int(offset))
+        if next_take <= scan_take:
+            break
+        scan_take = next_take
+
+    trace(
+        "messages:collected",
+        scanTake=int(scan_take),
+        mergedCount=len(merged),
+        hasMoreAny=bool(has_more_any),
+        senderUsernameCount=len(sender_usernames),
+        quoteUsernameCount=len(quote_usernames),
+        patUsernameCount=len(pat_usernames),
+    )
+
+    # Self-heal (default source only): if the decrypted snapshot has no conversation table yet (new session),
+    # re-query the local decrypted database once so a freshly imported snapshot can be rendered.
+    if (
+        (source is None or not str(source).strip())
+        and (not merged)
+        and int(offset) == 0
+        and not account_prefers_decrypted_snapshot(account_dir)
+    ):
+        missing_table = False
+        try:
+            missing_table = _resolve_decrypted_message_table(account_dir, username) is None
+        except Exception:
+            missing_table = True
+
+        if missing_table:
+            trace("self-heal:missing-table")
             (
                 merged,
                 has_more_any,
@@ -6653,97 +4155,13 @@ def list_chat_messages(
                 take=scan_take,
                 want_types=None if progressive_filter else want_types,
             )
-
-            if progressive_filter:
-                break
-
-            if want_types is None:
-                break
-
-            if (len(merged) >= (int(offset) + int(limit))) or (not has_more_any):
-                break
-
-            next_take = scan_take * 2 if scan_take > 0 else (int(limit) + int(offset))
-            if next_take <= scan_take:
-                break
-            scan_take = next_take
-
-    trace(
-        "messages:collected",
-        scanTake=int(scan_take),
-        mergedCount=len(merged),
-        hasMoreAny=bool(has_more_any),
-        senderUsernameCount=len(sender_usernames),
-        quoteUsernameCount=len(quote_usernames),
-        patUsernameCount=len(pat_usernames),
-    )
-
-    # Self-heal (default source only): if the decrypted snapshot has no conversation table yet (new session),
-    # do a one-shot realtime->decrypted sync and re-query once. This avoids "暂无聊天记录" after turning off realtime.
-    if (
-        source_norm != "realtime"
-        and (source is None or not str(source).strip())
-        and (not merged)
-        and int(offset) == 0
-        and not account_prefers_decrypted_snapshot(account_dir)
-    ):
-        missing_table = False
-        try:
-            missing_table = _resolve_decrypted_message_table(account_dir, username) is None
-        except Exception:
-            missing_table = True
-
-        if missing_table:
-            trace("self-heal:missing-table")
-            rt_conn2 = None
-            try:
-                rt_conn2 = WCDB_REALTIME.ensure_connected(account_dir)
-            except WCDBRealtimeError:
-                rt_conn2 = None
-            except Exception:
-                rt_conn2 = None
-
-            if rt_conn2 is not None:
-                try:
-                    trace("self-heal:sync:start")
-                    with _realtime_sync_lock(account_dir.name, username):
-                        msg_db_path2, table_name2 = _ensure_decrypted_message_table(account_dir, username)
-                        _sync_chat_realtime_messages_for_table(
-                            account_dir=account_dir,
-                            rt_conn=rt_conn2,
-                            username=username,
-                            msg_db_path=msg_db_path2,
-                            table_name=table_name2,
-                            max_scan=max(200, int(limit) + 50),
-                            backfill_limit=0,
-                        )
-                    trace("self-heal:sync:end")
-                except Exception:
-                    trace("self-heal:sync:error")
-                    pass
-
-                (
-                    merged,
-                    has_more_any,
-                    sender_usernames,
-                    quote_usernames,
-                    pat_usernames,
-                ) = _collect_chat_messages(
-                    username=username,
-                    account_dir=account_dir,
-                    db_paths=db_paths,
-                    resource_conn=resource_conn,
-                    resource_chat_id=resource_chat_id,
-                    take=scan_take,
-                    want_types=None if progressive_filter else want_types,
-                )
-                if want_types is not None and not progressive_filter:
-                    merged = [m for m in merged if _normalize_render_type_key(m.get("renderType")) in want_types]
-                trace(
-                    "self-heal:requery:end",
-                    mergedCount=len(merged),
-                    hasMoreAny=bool(has_more_any),
-                )
+            if want_types is not None and not progressive_filter:
+                merged = [m for m in merged if _normalize_render_type_key(m.get("renderType")) in want_types]
+            trace(
+                "self-heal:requery:end",
+                mergedCount=len(merged),
+                hasMoreAny=bool(has_more_any),
+            )
 
     r"""
     take = int(limit) + int(offset)
@@ -7382,25 +4800,8 @@ def list_chat_messages(
         localSenderAvatarCount=len(local_sender_avatars),
     )
 
-    # contact.db may not include enterprise/openim contacts (or group chatroom records), so unresolved
-    # display names use the native database as a best-effort fallback.
-    wcdb_display_names: dict[str, str] = {}
-    try:
-        need_display: list[str] = []
-        for u in uniq_senders:
-            if not u:
-                continue
-            row = sender_contact_rows.get(u)
-            if _pick_display_name(row, u) == u:
-                need_display.append(u)
-
-        need_display = list(dict.fromkeys(need_display))
-        if need_display and not account_prefers_decrypted_snapshot(account_dir):
-            wcdb_conn = WCDB_REALTIME.ensure_connected(account_dir)
-            with wcdb_conn.lock:
-                wcdb_display_names = _wcdb_get_display_names(wcdb_conn.handle, need_display)
-    except Exception:
-        wcdb_display_names = {}
+    # Display names are resolved from decrypted contact.db only.
+    fallback_display_names: dict[str, str] = {}
 
     group_nicknames = _load_group_nickname_map(
         account_dir=account_dir,
@@ -7411,8 +4812,8 @@ def list_chat_messages(
     )
     trace(
         "sender-fallbacks:loaded",
-        wcdbDisplayNameCount=len(wcdb_display_names),
-        wcdbAvatarUrlCount=0,
+        fallbackDisplayNameCount=len(fallback_display_names),
+        fallbackAvatarUrlCount=0,
         groupNicknameCount=len(group_nicknames),
     )
 
@@ -7427,7 +4828,7 @@ def list_chat_messages(
             if frow is not None:
                 m["from"] = _pick_display_name(frow, fu)
             else:
-                wd = str(wcdb_display_names.get(fu) or "").strip()
+                wd = str(fallback_display_names.get(fu) or "").strip()
                 if wd:
                     m["from"] = wd
 
@@ -7437,7 +4838,7 @@ def list_chat_messages(
             m["senderDisplayName"] = _resolve_sender_display_name(
                 sender_username=su,
                 sender_contact_rows=sender_contact_rows,
-                wcdb_display_names=wcdb_display_names,
+                fallback_display_names=fallback_display_names,
                 group_nicknames=group_nicknames,
             )
             avatar_url = base_url + _avatar_url_unified(
@@ -7462,12 +4863,12 @@ def list_chat_messages(
                 elif not qt:
                     title = _pick_display_name(qrow, qu)
                     if title == qu:
-                        wd = str(wcdb_display_names.get(qu) or "").strip()
+                        wd = str(fallback_display_names.get(qu) or "").strip()
                         if wd and wd != qu:
                             title = wd
                     m["quoteTitle"] = title
             elif not qt:
-                wd = str(wcdb_display_names.get(qu) or "").strip()
+                wd = str(fallback_display_names.get(qu) or "").strip()
                 m["quoteTitle"] = wd or qu
 
         # Media URL fallback: if CDN URLs missing, use local media endpoints.
@@ -7576,7 +4977,7 @@ def list_chat_messages(
         _postprocess_special_message_content(
             message=m,
             sender_contact_rows=sender_contact_rows,
-            wcdb_display_names=wcdb_display_names,
+            fallback_display_names=fallback_display_names,
         )
 
     trace(
@@ -7737,7 +5138,7 @@ async def _search_chat_messages_via_fts(
 
     source_requested = _normalize_chat_source(source)
     # 搜索索引恢复为旧模式：索引只从 output/databases/{account} 下的解密 SQLite
-    # 构建。聊天列表/详情仍可走 realtime，但 search index 不再直接全量拉 WCDB sidecar。
+    # 构建。聊天列表/详情仍可走 realtime，但 search index 不再直接全量拉实时 sidecar。
     index_source = "decrypted"
     account_dir = _resolve_account_dir(account)
     contact_db_path = account_dir / "contact.db"
@@ -8003,7 +5404,7 @@ async def _search_chat_messages_via_fts(
         ordered_keys.append(key4)
 
     hit_by_key: dict[tuple[Path, str, str, int], dict[str, Any]] = {}
-    self_username = _wcdb_resolve_account_native_wxid(account_dir)
+    self_username = resolve_account_native_wxid(account_dir)
 
     for (db_path, table_name, conv_username), local_ids in groups.items():
         uniq_local_ids = list(dict.fromkeys([int(x) for x in local_ids if int(x) > 0]))
@@ -8106,42 +5507,13 @@ async def _search_chat_messages_via_fts(
         contact_rows = _load_contact_rows(contact_db_path, uniq_usernames)
         local_avatar_usernames = _query_head_image_usernames(head_image_db_path, uniq_usernames)
 
-        wcdb_display_names: dict[str, str] = {}
-        wcdb_avatar_urls: dict[str, str] = {}
-        try:
-            need_display: list[str] = []
-            need_avatar: list[str] = []
-            for u in uniq_usernames:
-                uu = str(u or "").strip()
-                if not uu:
-                    continue
-                row = contact_rows.get(uu)
-                if _pick_display_name(row, uu) == uu:
-                    need_display.append(uu)
-                if uu not in local_avatar_usernames:
-                    need_avatar.append(uu)
-
-            need_display = list(dict.fromkeys(need_display))
-            need_avatar = list(dict.fromkeys(need_avatar))
-            if (
-                allow_native_enrichment
-                and (need_display or need_avatar)
-                and not account_prefers_decrypted_snapshot(account_dir)
-            ):
-                wcdb_conn = WCDB_REALTIME.ensure_connected(account_dir)
-                with wcdb_conn.lock:
-                    if need_display:
-                        wcdb_display_names = _wcdb_get_display_names(wcdb_conn.handle, need_display)
-                    if need_avatar:
-                        wcdb_avatar_urls = _wcdb_get_avatar_urls(wcdb_conn.handle, need_avatar)
-        except Exception:
-            wcdb_display_names = {}
-            wcdb_avatar_urls = {}
+        fallback_display_names: dict[str, str] = {}
+        fallback_avatar_urls: dict[str, str] = {}
 
         conv_row = contact_rows.get(username)
         conv_name = _pick_display_name(conv_row, username)
         if conv_name == username:
-            wd = str(wcdb_display_names.get(username) or "").strip()
+            wd = str(fallback_display_names.get(username) or "").strip()
             if wd and wd != username:
                 conv_name = wd
         conv_avatar = base_url + _avatar_url_unified(
@@ -8165,7 +5537,7 @@ async def _search_chat_messages_via_fts(
                 h["senderDisplayName"] = _resolve_sender_display_name(
                     sender_username=su,
                     sender_contact_rows=contact_rows,
-                    wcdb_display_names=wcdb_display_names,
+                    fallback_display_names=fallback_display_names,
                     group_nicknames=group_nicknames,
                 )
                 avatar_url = base_url + _avatar_url_unified(
@@ -8177,7 +5549,7 @@ async def _search_chat_messages_via_fts(
             _postprocess_special_message_content(
                 message=h,
                 sender_contact_rows=contact_rows,
-                wcdb_display_names=wcdb_display_names,
+                fallback_display_names=fallback_display_names,
             )
     else:
         system_usernames = [
@@ -8195,37 +5567,8 @@ async def _search_chat_messages_via_fts(
         contact_rows = _load_contact_rows(contact_db_path, uniq_contacts)
         local_avatar_usernames = _query_head_image_usernames(head_image_db_path, uniq_contacts)
 
-        wcdb_display_names: dict[str, str] = {}
-        wcdb_avatar_urls: dict[str, str] = {}
-        try:
-            need_display: list[str] = []
-            need_avatar: list[str] = []
-            for u in uniq_contacts:
-                uu = str(u or "").strip()
-                if not uu:
-                    continue
-                row = contact_rows.get(uu)
-                if _pick_display_name(row, uu) == uu:
-                    need_display.append(uu)
-                if uu not in local_avatar_usernames:
-                    need_avatar.append(uu)
-
-            need_display = list(dict.fromkeys(need_display))
-            need_avatar = list(dict.fromkeys(need_avatar))
-            if (
-                allow_native_enrichment
-                and (need_display or need_avatar)
-                and not account_prefers_decrypted_snapshot(account_dir)
-            ):
-                wcdb_conn = WCDB_REALTIME.ensure_connected(account_dir)
-                with wcdb_conn.lock:
-                    if need_display:
-                        wcdb_display_names = _wcdb_get_display_names(wcdb_conn.handle, need_display)
-                    if need_avatar:
-                        wcdb_avatar_urls = _wcdb_get_avatar_urls(wcdb_conn.handle, need_avatar)
-        except Exception:
-            wcdb_display_names = {}
-            wcdb_avatar_urls = {}
+        fallback_display_names: dict[str, str] = {}
+        fallback_avatar_urls: dict[str, str] = {}
 
         group_senders_by_room: dict[str, list[str]] = {}
         for h in hits:
@@ -8251,7 +5594,7 @@ async def _search_chat_messages_via_fts(
             crow = contact_rows.get(cu)
             conv_name = _pick_display_name(crow, cu) if cu else ""
             if cu and (conv_name == cu):
-                wd = str(wcdb_display_names.get(cu) or "").strip()
+                wd = str(fallback_display_names.get(cu) or "").strip()
                 if wd and wd != cu:
                     conv_name = wd
             h["conversationName"] = conv_name or cu
@@ -8265,7 +5608,7 @@ async def _search_chat_messages_via_fts(
                 h["senderDisplayName"] = _resolve_sender_display_name(
                     sender_username=su,
                     sender_contact_rows=contact_rows,
-                    wcdb_display_names=wcdb_display_names,
+                    fallback_display_names=fallback_display_names,
                     group_nicknames=group_nickname_cache.get(cu, {}),
                 )
                 avatar_url = base_url + _avatar_url_unified(
@@ -8277,7 +5620,7 @@ async def _search_chat_messages_via_fts(
             _postprocess_special_message_content(
                 message=h,
                 sender_contact_rows=contact_rows,
-                wcdb_display_names=wcdb_display_names,
+                fallback_display_names=fallback_display_names,
             )
 
     response = {
@@ -8415,177 +5758,9 @@ async def get_chat_messages_around(
     message_resource_db_path = account_dir / "message_resource.db"
     base_url = str(request.base_url).rstrip("/")
     source_requested = _normalize_chat_source(source)
-    source_norm, rt_conn, rt_error = _connect_realtime_for_chat_source(
-        account_dir=account_dir,
-        source_requested=source_requested,
-    )
+    source_norm = _resolve_chat_source_for_account(source_requested, account_dir)
+    rt_error = ""
 
-    if source_norm == "realtime":
-        rows: list[dict[str, Any]] = []
-        scan_limited = False
-        scanned = 0
-        exec_context = None
-        try:
-            exec_context = _fetch_realtime_message_context_via_exec(
-                rt_conn=rt_conn,
-                account_dir=account_dir,
-                username=username,
-                anchor_db_stem=anchor_db_stem,
-                anchor_table_name=anchor_table_name_in,
-                anchor_local_id=int(anchor_local_id),
-                before=int(before),
-                after=int(after),
-            )
-        except Exception as exc:
-            logger.debug(
-                "[%s] chat messages around realtime exec query failed account=%s username=%s error=%s",
-                trace_id,
-                account_dir.name,
-                username,
-                str(exc),
-            )
-
-        if exec_context is not None and bool(exec_context.authoritative):
-            rows = list(exec_context.rows or [])
-            scanned = len(rows)
-        else:
-            rows, scan_limited, scanned = _fetch_realtime_message_rows(
-                rt_conn=rt_conn,
-                username=username,
-                max_scan=200000,
-                stop_after_local_id=int(anchor_local_id),
-                min_rows_after_anchor=int(before),
-            )
-        rows_asc = _sort_realtime_rows_chronological(rows)
-        anchor_index_all = -1
-        for i, row in enumerate(rows_asc):
-            try:
-                if int(row.get("local_id") or 0) != int(anchor_local_id):
-                    continue
-                row_db_path = str(row.get("_db_path") or "").strip()
-                row_table_name = str(row.get("table_name") or "").strip()
-                if row_db_path and Path(row_db_path).stem.lower() != anchor_db_stem.lower():
-                    continue
-                if row_table_name and anchor_table_name_in and row_table_name.lower() != anchor_table_name_in.lower():
-                    continue
-                anchor_index_all = i
-                break
-            except Exception:
-                continue
-
-        if anchor_index_all >= 0:
-            start = max(0, int(anchor_index_all) - int(before))
-            end = min(len(rows_asc), int(anchor_index_all) + int(after) + 1)
-            window_rows = rows_asc[start:end]
-
-            resource_conn: Optional[sqlite3.Connection] = None
-            resource_chat_id: Optional[int] = None
-            try:
-                if message_resource_db_path.exists():
-                    resource_conn = sqlite3.connect(str(message_resource_db_path))
-                    resource_conn.row_factory = sqlite3.Row
-                    resource_chat_id = _resource_lookup_chat_id(resource_conn, username)
-            except Exception:
-                if resource_conn is not None:
-                    try:
-                        resource_conn.close()
-                    except Exception:
-                        pass
-                resource_conn = None
-                resource_chat_id = None
-
-            return_messages: list[dict[str, Any]] = []
-            sender_usernames_win: list[str] = []
-            quote_usernames_win: list[str] = []
-            pat_usernames_win: set[str] = set()
-            anchor_row = rows_asc[anchor_index_all]
-            anchor_row_db_path = str(anchor_row.get("_db_path") or "").strip()
-            rt_db_path = Path(anchor_row_db_path) if anchor_row_db_path else _realtime_message_db_path(account_dir)
-            rt_table_name = str(anchor_row.get("table_name") or "").strip() or _realtime_message_table_name(username)
-            try:
-                _append_full_messages_from_rows(
-                    merged=return_messages,
-                    sender_usernames=sender_usernames_win,
-                    quote_usernames=quote_usernames_win,
-                    pat_usernames=pat_usernames_win,
-                    rows=window_rows,
-                    db_path=rt_db_path,
-                    table_name=rt_table_name,
-                    username=username,
-                    account_dir=account_dir,
-                    is_group=bool(username.endswith("@chatroom")),
-                    my_rowid=None,
-                    resource_conn=resource_conn,
-                    resource_chat_id=resource_chat_id,
-                    self_username=_wcdb_resolve_account_native_wxid(account_dir, rt_conn),
-                )
-            finally:
-                if resource_conn is not None:
-                    try:
-                        resource_conn.close()
-                    except Exception:
-                        pass
-
-            _postprocess_full_messages(
-                merged=return_messages,
-                sender_usernames=sender_usernames_win,
-                quote_usernames=quote_usernames_win,
-                pat_usernames=pat_usernames_win,
-                account_dir=account_dir,
-                username=username,
-                base_url=base_url,
-                contact_db_path=contact_db_path,
-                head_image_db_path=head_image_db_path,
-                rt_conn=rt_conn,
-            )
-
-            anchor_id_canon = f"{rt_db_path.stem}:{rt_table_name}:{int(anchor_local_id)}"
-            anchor_index = -1
-            for i, msg in enumerate(return_messages):
-                if str(msg.get("id") or "") == anchor_id_canon:
-                    anchor_index = i
-                    break
-            if anchor_index < 0:
-                for i, msg in enumerate(return_messages):
-                    try:
-                        if int(msg.get("localId") or 0) == int(anchor_local_id):
-                            anchor_index = i
-                            break
-                    except Exception:
-                        continue
-
-            logger.info(
-                "[%s] chat messages around realtime done account=%s username=%s anchor_id=%s canonical_anchor=%s anchor_index=%s returned=%s scanned=%s",
-                trace_id,
-                account_dir.name,
-                username,
-                str(anchor_id or "").strip(),
-                anchor_id_canon,
-                int(anchor_index),
-                len(return_messages),
-                int(scanned),
-            )
-            return {
-                "status": "success",
-                "account": account_dir.name,
-                "username": username,
-                "source": "realtime",
-                "anchorId": anchor_id_canon,
-                "anchorIndex": int(anchor_index),
-                "scanLimited": bool(scan_limited),
-                "scannedMessages": int(scanned),
-                "messages": return_messages,
-            }
-
-        logger.warning(
-            "[%s] chat messages around realtime anchor missing account=%s username=%s anchor_id=%s scanned=%s",
-            trace_id,
-            account_dir.name,
-            username,
-            str(anchor_id or "").strip(),
-            int(scanned),
-        )
-        raise HTTPException(status_code=404, detail="Anchor message not found.")
 
     db_paths = _iter_message_db_paths(account_dir)
 
@@ -8711,7 +5886,7 @@ async def get_chat_messages_around(
     quote_usernames_all: list[str] = []
     pat_usernames_all: set[str] = set()
     is_group = bool(username.endswith("@chatroom"))
-    self_username = _wcdb_resolve_account_native_wxid(account_dir)
+    self_username = resolve_account_native_wxid(account_dir)
 
     for db_path in db_paths:
         conn: Optional[sqlite3.Connection] = None
