@@ -64,8 +64,12 @@ def is_allowed_sns_media_host(host: str) -> bool:
     h = str(host or "").strip().lower()
     if not h:
         return False
-    # Images: qpic/qlogo. Thumbs: *.tc.qq.com. Videos/live photos: *.video.qq.com.
-    return h.endswith(".qpic.cn") or h.endswith(".qlogo.cn") or h.endswith(".tc.qq.com") or h.endswith(".video.qq.com")
+    # Live Photos also use the dedicated WeChat video CDN.
+    return (
+        h.endswith(".qpic.cn") or h.endswith(".qlogo.cn")
+        or h.endswith(".tc.qq.com") or h.endswith(".video.qq.com")
+        or h == "snsvideo.c2c.wechat.com"
+    )
 
 
 def normalize_sns_cache_url(url: str) -> str:

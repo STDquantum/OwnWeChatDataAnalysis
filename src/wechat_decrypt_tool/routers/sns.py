@@ -695,7 +695,7 @@ def _parse_timeline_xml(xml_text: str, fallback_username: str) -> dict[str, Any]
             if not url and not thumb:
                 continue
 
-            media.append({
+            item = {
                 "type": mt,
                 "id": media_id,
                 "url": url,
@@ -703,7 +703,37 @@ def _parse_timeline_xml(xml_text: str, fallback_username: str) -> dict[str, Any]
                 "urlAttrs": url_attrs,
                 "thumbAttrs": thumb_attrs,
                 "size": size,
-            })
+            }
+            # Video keys belong to each media node; a post may contain several
+            # Live Photos with different keys (SIWX: LivePhoto/liveMedia).
+            enc_el = m.find("enc")
+            if enc_el is not None and str(enc_el.get("key") or "").strip():
+                item["videoKey"] = str(enc_el.get("key")).strip()
+
+            live_media = m.find("LivePhoto/liveMedia")
+            if live_media is not None:
+                live_url_el = live_media.find("url")
+                live_url = _clean_url(live_url_el.text if live_url_el is not None else "")
+                if live_url:
+                    live_url_attrs = dict(live_url_el.attrib)
+                    live_enc = live_media.find("enc")
+                    live_key = str(live_enc.get("key") or "").strip() if live_enc is not None else ""
+                    live_thumb = live_media.find("thumb")
+                    live_size = live_media.find("size")
+                    item["livePhoto"] = {
+                        "type": _safe_int(live_media.findtext("type")) or 6,
+                        "id": str(live_media.findtext("id") or "").strip(),
+                        "url": live_url,
+                        "thumb": _clean_url(live_thumb.text if live_thumb is not None else ""),
+                        "urlAttrs": live_url_attrs,
+                        "thumbAttrs": dict(live_thumb.attrib) if live_thumb is not None else {},
+                        "size": dict(live_size.attrib) if live_size is not None else {},
+                        "key": live_key or str(live_url_attrs.get("key") or "").strip(),
+                        "token": str(live_url_attrs.get("token") or "").strip(),
+                        "videoDuration": str(live_media.findtext("videoDuration") or "").strip(),
+                        "liveStillImageTimeMs": _safe_int(live_media.findtext("liveStillImageTimeMs")),
+                    }
+            media.append(item)
     except Exception:
         pass
     out["media"] = media
@@ -1756,7 +1786,7 @@ def list_sns_timeline(
             content_xml = str(r["content"] or "")
             parsed2 = _parse_timeline_xml(content_xml, uname2)
 
-            # Best-effort: attach ISAAC64 video key for SNS videos/live-photos (WeFlow compatible).
+            # Legacy video fallback; Live Photos carry their own per-media keys.
             video_key2 = _extract_sns_video_key(content_xml)
             if video_key2:
                 pmedia2 = parsed2.get("media")
@@ -1764,12 +1794,8 @@ def list_sns_timeline(
                     for m0 in pmedia2:
                         if not isinstance(m0, dict):
                             continue
-                        if "videoKey" not in m0:
+                        if "videoKey" not in m0 and not isinstance(m0.get("livePhoto"), dict):
                             m0["videoKey"] = video_key2
-                        lp = m0.get("livePhoto")
-                        if isinstance(lp, dict):
-                            if not str(lp.get("key") or "").strip():
-                                lp["key"] = video_key2
 
             display2 = _pick_display_name(contact_rows2.get(uname2), uname2) if uname2 else uname2
             post_type2 = int(parsed2.get("type", 1) or 1)

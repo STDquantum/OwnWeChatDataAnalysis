@@ -940,7 +940,7 @@ def _collect_sns_remote_media_tasks(
             live_key = str(live_photo.get("key") or media.get("videoKey") or "")
             live_token = _pick_sns_media_str(live_photo.get("token"))
             fixed_live_url = _fix_sns_cdn_url(
-                live_url, token=live_token or _sns_media_token_value(media), is_video=True,
+                live_url, token=live_token, is_video=True,
             )
             if live_url and _sns_export_video_key("", "", fixed_live_url, live_key) not in reusable_media:
                 add(
@@ -1196,10 +1196,8 @@ def _load_sns_export_snapshot(
             for media in parsed.get("media") if isinstance(parsed.get("media"), list) else []:
                 if not isinstance(media, dict):
                     continue
-                media.setdefault("videoKey", video_key)
-                live_photo = media.get("livePhoto")
-                if isinstance(live_photo, dict) and not str(live_photo.get("key") or "").strip():
-                    live_photo["key"] = video_key
+                if not isinstance(media.get("livePhoto"), dict):
+                    media.setdefault("videoKey", video_key)
 
         official: dict[str, Any] = {}
         if post_type == 3:
@@ -2550,7 +2548,7 @@ class SnsExportManager:
                         zf=zf,
                         url=str(lp.get("url") or ""),
                         key=str(lp.get("key") or m0.get("videoKey") or ""),
-                        token=_pick_str(lp.get("token"), _sns_media_token(m0)),
+                        token=_pick_str(lp.get("token")),
                         post_id="",
                         media_id="",
                     )
@@ -2630,7 +2628,7 @@ class SnsExportManager:
                         zf=zf,
                         url=str(lp.get("url") or ""),
                         key=str(lp.get("key") or m.get("videoKey") or ""),
-                        token=_pick_str(lp.get("token"), _sns_media_token(m)),
+                        token=_pick_str(lp.get("token")),
                         post_id="",
                         media_id="",
                     )

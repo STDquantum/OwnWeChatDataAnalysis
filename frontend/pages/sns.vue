@@ -2714,7 +2714,7 @@ const upgradeTencentHttps = (u) => {
   if (!/^http:\/\//i.test(raw)) return raw
   try {
     const host = new URL(raw).hostname.toLowerCase()
-    if (host.endsWith('.qpic.cn') || host.endsWith('.qlogo.cn') || host.endsWith('.tc.qq.com') || host.endsWith('.video.qq.com')) {
+    if (host.endsWith('.qpic.cn') || host.endsWith('.qlogo.cn') || host.endsWith('.tc.qq.com') || host.endsWith('.video.qq.com') || host === 'snsvideo.c2c.wechat.com') {
       return raw.replace(/^http:\/\//i, 'https://')
     }
   } catch {}
@@ -2771,6 +2771,7 @@ const getSnsMediaUrl = (post, m, idx, rawUrl, options = {}) => {
         || host.endsWith('.tc.qq.com')
         // video.qq.com 同时承载视频与加密封面，这里只代理封面，避免把视频送进图片接口。
         || (host.endsWith('.video.qq.com') && isThumbRequest)
+        || (host === 'snsvideo.c2c.wechat.com' && isThumbRequest)
       ) {
         const acc = String(selectedAccount.value || '').trim()
         const ct = String(post?.createTime || '').trim()
@@ -3122,7 +3123,7 @@ const getLivePhotoVideoSrc = (post, m, idx = 0) => {
   const rawUrl = upgradeTencentHttps(String(lp?.url || '').trim())
   if (!acc || !rawUrl) return ''
 
-  const token = String(lp?.token || m?.token || m?.urlAttrs?.token || '').trim()
+  const token = String(lp?.token || lp?.urlAttrs?.token || '').trim()
   const key = String(lp?.key || m?.videoKey || '').trim()
 
   const parts = new URLSearchParams()
