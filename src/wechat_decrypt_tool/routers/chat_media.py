@@ -38,6 +38,9 @@ from ..avatar_cache import (
 from ..logging_config import get_logger
 from ..source_fallback import normalize_data_source
 from ..media_helpers import (
+    _is_video_month_dir_name,
+    _resolve_local_chat_video,
+    _resolve_video_path_from_weflow_index,
     _convert_silk_to_browser_audio,
     _decrypt_emoticon_aes_cbc,
     _detect_image_extension,
@@ -101,9 +104,6 @@ router = APIRouter(route_class=PathFixRoute)
 
 CHAT_MEDIA_BROWSER_CACHE_SECONDS = 24 * 60 * 60
 
-VIDEO_DIR_INDEX_TTL_SECONDS = 90.0
-_VIDEO_DIR_INDEX_CACHE: dict[str, tuple[float, dict[str, dict[str, str]]]] = {}
-_VIDEO_DIR_INDEX_MAX_ENTRIES = 32
 
 
 class VoiceTranscriptionRequest(BaseModel):
@@ -176,168 +176,6 @@ def _require_local_voice_mutation(request: Request) -> None:
 
 def _avatar_trace_enabled() -> bool:
     return str(os.environ.get("WECHAT_TOOL_AVATAR_TRACE", "")).strip().lower() in {"1", "true", "yes", "on"}
-
-
-def _normalize_video_lookup_key(value: str) -> str:
-    text = str(value or "").strip().lower()
-    if not text:
-        return ""
-    text = text.replace("\\", "/").split("/")[-1]
-    text = re.sub(r"\.(?:mp4|mov|m4v|avi|mkv|flv|jpg|jpeg|png|gif|webp|dat)$", "", text, flags=re.I)
-    text = re.sub(r"_thumb$", "", text, flags=re.I)
-    direct = re.fullmatch(r"([a-f0-9]{16,64})(?:_raw)?", text, flags=re.I)
-    if direct:
-        suffix = "_raw" if text.endswith("_raw") else ""
-        return f"{direct.group(1).lower()}{suffix}"
-    preferred32 = re.search(r"([a-f0-9]{32})(?![a-f0-9])", text, flags=re.I)
-    if preferred32:
-        return preferred32.group(1).lower()
-    fallback = re.search(r"([a-f0-9]{16,64})(?![a-f0-9])", text, flags=re.I)
-    return fallback.group(1).lower() if fallback else ""
-
-
-def _is_video_month_dir_name(name: str) -> bool:
-    n = str(name or "")
-    return len(n) == 7 and n[4] == "-" and n[:4].isdigit() and n[5:7].isdigit()
-
-
-def _get_or_build_video_dir_index(video_base_dir: Path) -> dict[str, dict[str, str]]:
-    """Build a WeFlow-style index for msg/video/YYYY-MM files."""
-    try:
-        base = video_base_dir.resolve()
-    except Exception:
-        base = video_base_dir
-    cache_key = str(base)
-    now = time.monotonic()
-    cached = _VIDEO_DIR_INDEX_CACHE.get(cache_key)
-    if cached and (now - cached[0]) < VIDEO_DIR_INDEX_TTL_SECONDS:
-        return cached[1]
-
-    index: dict[str, dict[str, str]] = {}
-
-    def ensure_entry(key: str) -> dict[str, str]:
-        entry = index.get(key)
-        if entry is None:
-            entry = {}
-            index[key] = entry
-        return entry
-
-    try:
-        if not base.exists() or not base.is_dir():
-            return {}
-        month_dirs: list[Path] = []
-        try:
-            for child in base.iterdir():
-                try:
-                    if child.is_dir() and _is_video_month_dir_name(child.name):
-                        month_dirs.append(child)
-                except Exception:
-                    continue
-        except Exception:
-            month_dirs = []
-        month_dirs.sort(key=lambda x: x.name, reverse=True)
-        dirs_to_scan = [*month_dirs, base]
-        for d in dirs_to_scan:
-            try:
-                files = list(d.iterdir())
-            except Exception:
-                continue
-            for file_path in files:
-                try:
-                    if not file_path.is_file():
-                        continue
-                except Exception:
-                    continue
-                lower = file_path.name.lower()
-                if lower.endswith((".mp4", ".m4v", ".mov")):
-                    stem = lower.rsplit(".", 1)[0]
-                    key = _normalize_video_lookup_key(stem)
-                    if not key:
-                        continue
-                    entry = ensure_entry(key)
-                    entry.setdefault("video", str(file_path))
-                    if key.endswith("_raw"):
-                        base_key = key[:-4]
-                        ensure_entry(base_key).setdefault("video", str(file_path))
-                    else:
-                        ensure_entry(f"{key}_raw").setdefault("video", str(file_path))
-                    continue
-
-                if not lower.endswith((".jpg", ".jpeg", ".png", ".webp")):
-                    continue
-                stem = lower.rsplit(".", 1)[0]
-                is_thumb = stem.endswith("_thumb")
-                if is_thumb:
-                    stem = stem[:-6]
-                key = _normalize_video_lookup_key(stem)
-                if not key:
-                    continue
-                entry = ensure_entry(key)
-                entry.setdefault("thumb" if is_thumb else "cover", str(file_path))
-                if key.endswith("_raw"):
-                    base_key = key[:-4]
-                    ensure_entry(base_key).setdefault("thumb" if is_thumb else "cover", str(file_path))
-    finally:
-        if len(_VIDEO_DIR_INDEX_CACHE) >= _VIDEO_DIR_INDEX_MAX_ENTRIES:
-            try:
-                oldest_key = min(_VIDEO_DIR_INDEX_CACHE.items(), key=lambda kv: kv[1][0])[0]
-                _VIDEO_DIR_INDEX_CACHE.pop(oldest_key, None)
-            except Exception:
-                _VIDEO_DIR_INDEX_CACHE.clear()
-        _VIDEO_DIR_INDEX_CACHE[cache_key] = (now, index)
-    return index
-
-
-def _resolve_video_path_from_weflow_index(
-    *,
-    md5: str,
-    wxid_dir: Optional[Path],
-    db_storage_dir: Optional[Path],
-    want_thumb: bool,
-) -> Optional[Path]:
-    lookup_key = _normalize_video_lookup_key(md5)
-    if not lookup_key:
-        return None
-    bases: list[Path] = []
-    for root in [wxid_dir, db_storage_dir]:
-        if not root:
-            continue
-        bases.extend([root / "msg" / "video", root / "video"])
-
-    seen: set[str] = set()
-    keys = [lookup_key]
-    if lookup_key.endswith("_raw"):
-        keys.append(lookup_key[:-4])
-    else:
-        keys.append(f"{lookup_key}_raw")
-
-    for base in bases:
-        try:
-            base_key = str(base.resolve())
-        except Exception:
-            base_key = str(base)
-        if base_key in seen:
-            continue
-        seen.add(base_key)
-        try:
-            if not base.exists() or not base.is_dir():
-                continue
-        except Exception:
-            continue
-        index = _get_or_build_video_dir_index(base)
-        for key in keys:
-            entry = index.get(key) or {}
-            candidates = [entry.get("thumb"), entry.get("cover")] if want_thumb else [entry.get("video")]
-            for candidate in candidates:
-                if not candidate:
-                    continue
-                p = Path(candidate)
-                try:
-                    if p.exists() and p.is_file():
-                        return p
-                except Exception:
-                    continue
-    return None
 
 
 def _build_cached_media_response(request: Optional[Request], data: bytes, media_type: str) -> Response:
@@ -3210,37 +3048,21 @@ async def get_chat_video(
             elapsedMsLocal=round((time.perf_counter() - record_probe_started_at) * 1000.0, 1),
         )
     if md5_norm:
-        hardlink_started_at = time.perf_counter()
+        local_started_at = time.perf_counter()
         p = await asyncio.to_thread(
-            _resolve_media_path_from_hardlink,
-            hardlink_db_path,
-            roots[0],
+            _resolve_local_chat_video,
+            account_dir=account_dir,
             md5=md5_norm,
-            kind="video",
+            wxid_dir=wxid_dir,
+            db_storage_dir=db_storage_dir,
             username=username,
-            extra_roots=roots[1:],
         )
         trace(
-            "source:hardlink-lookup",
+            "source:local-video-lookup",
             found=bool(p),
             path=str(p or ""),
-            elapsedMsLocal=round((time.perf_counter() - hardlink_started_at) * 1000.0, 1),
+            elapsedMsLocal=round((time.perf_counter() - local_started_at) * 1000.0, 1),
         )
-        if (not p) and (wxid_dir or db_storage_dir):
-            index_started_at = time.perf_counter()
-            p = await asyncio.to_thread(
-                _resolve_video_path_from_weflow_index,
-                md5=md5_norm,
-                wxid_dir=wxid_dir,
-                db_storage_dir=db_storage_dir,
-                want_thumb=False,
-            )
-            trace(
-                "source:weflow-video-index",
-                found=bool(p),
-                path=str(p or ""),
-                elapsedMsLocal=round((time.perf_counter() - index_started_at) * 1000.0, 1),
-            )
         if (not p) and (wxid_dir or db_storage_dir):
             fast_probe_started_at = time.perf_counter()
             p = await asyncio.to_thread(

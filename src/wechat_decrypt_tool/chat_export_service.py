@@ -82,6 +82,7 @@ from .media_helpers import (
     _image_resource_lock,
     _resolve_account_db_storage_dir,
     _resolve_account_wxid_dir,
+    _resolve_local_chat_video,
     _resolve_media_path_for_kind,
     _try_find_decrypted_resource,
 )
@@ -8331,6 +8332,15 @@ def _materialize_media(
             ident=ident,
             conversation=conv_username,
             hit=bool(src),
+        )
+
+    if src is None and kind == "video" and md5 and _is_md5(md5):
+        src = _resolve_local_chat_video(
+            account_dir=account_dir,
+            md5=md5,
+            wxid_dir=media_index.wxid_dir if media_index else _resolve_account_wxid_dir(account_dir),
+            db_storage_dir=media_index.db_storage_dir if media_index else _resolve_account_db_storage_dir(account_dir),
+            username=conv_username,
         )
 
     if src is None and media_index is not None:

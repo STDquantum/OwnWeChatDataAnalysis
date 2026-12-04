@@ -283,7 +283,7 @@ _MEDIA_INDEX_VIDEO_STREAM_EXTS = {
 }
 _MEDIA_INDEX_VIDEO_INDEX_EXTS = _MEDIA_INDEX_VIDEO_STREAM_EXTS | {".dat"}
 _MEDIA_INDEX_STRIP_SUFFIX_RE = re.compile(r"(?i)(?:_h|_t|_thumb)$")
-_MEDIA_INDEX_DB_VERSION = 4
+_MEDIA_INDEX_DB_VERSION = 5
 
 
 # 运行时输出目录（桌面端可通过 WECHAT_TOOL_DATA_DIR 指向可写目录）
@@ -1954,6 +1954,7 @@ def _resolve_hardlink_entry_path(
                 uniq.append(base)
             return uniq
 
+        video_hits: list[Path] = []
         for root in roots:
             for base_dir in _iter_video_base_dirs(root):
                 dirs_to_check: list[Path] = []
@@ -1970,9 +1971,20 @@ def _resolve_hardlink_entry_path(
                         path = directory / variant
                         try:
                             if path.exists() and path.is_file():
-                                return path
+                                if kind_key != "video":
+                                    return path
+                                video_hits.append(path)
                         except Exception:
                             continue
+        if video_hits:
+            expected_size = int(entry.file_size or 0)
+            def video_rank(path: Path) -> tuple[bool, int]:
+                try:
+                    size = path.stat().st_size
+                    return (expected_size > 0 and size == expected_size, size)
+                except OSError:
+                    return (False, -1)
+            return max(video_hits, key=video_rank)
         return None
 
     if kind_key == "file":
@@ -2190,6 +2202,12 @@ class MediaPathIndex:
         if md5 and md5 not in bucket:
             bucket[md5] = path
             self.stats["md5Keys"] += 1
+        elif kind == "video" and md5 and path.name.lower() == bucket[md5].name.lower():
+            try:
+                if path.stat().st_size > bucket[md5].stat().st_size:
+                    bucket[md5] = path
+            except OSError:
+                pass
 
     def _put_file_id(self, kind: str, key: str, path: Path, username: str = "") -> None:
         if not key:
@@ -2198,10 +2216,25 @@ class MediaPathIndex:
         if key not in bucket:
             bucket[key] = path
             self.stats["fileIdKeys"] += 1
+        elif kind == "video" and path.name.lower() == bucket[key].name.lower():
+            try:
+                if path.stat().st_size > bucket[key].stat().st_size:
+                    bucket[key] = path
+            except OSError:
+                pass
         user_key = str(username or "").strip()
         if user_key:
             ub = self._user_file_id_hits.setdefault(kind, {})
-            ub.setdefault((user_key, key), path)
+            user_lookup = (user_key, key)
+            current = ub.get(user_lookup)
+            if current is None:
+                ub[user_lookup] = path
+            elif kind == "video" and path.name.lower() == current.name.lower():
+                try:
+                    if path.stat().st_size > current.stat().st_size:
+                        ub[user_lookup] = path
+                except OSError:
+                    pass
 
     def _register_kind_path(self, kind: str, path: Path, *, username: str = "") -> None:
         name = str(path.name or "").strip()
@@ -4253,6 +4286,217 @@ def _convert_silk_to_browser_audio(
         return wav_data, "wav", "audio/wav"
 
     return data, "silk", "audio/silk"
+
+
+VIDEO_DIR_INDEX_TTL_SECONDS = 90.0
+_VIDEO_DIR_INDEX_CACHE: dict[str, tuple[float, dict[str, dict[str, str]]]] = {}
+_VIDEO_DIR_INDEX_MAX_ENTRIES = 32
+
+
+def _normalize_video_lookup_key(value: str) -> str:
+    text = str(value or "").strip().lower()
+    if not text:
+        return ""
+    text = text.replace("\\", "/").split("/")[-1]
+    text = re.sub(r"\.(?:mp4|mov|m4v|avi|mkv|flv|jpg|jpeg|png|gif|webp|dat)$", "", text, flags=re.I)
+    text = re.sub(r"_thumb$", "", text, flags=re.I)
+    direct = re.fullmatch(r"([a-f0-9]{16,64})(?:_raw)?", text, flags=re.I)
+    if direct:
+        suffix = "_raw" if text.endswith("_raw") else ""
+        return f"{direct.group(1).lower()}{suffix}"
+    preferred32 = re.search(r"([a-f0-9]{32})(?![a-f0-9])", text, flags=re.I)
+    if preferred32:
+        return preferred32.group(1).lower()
+    fallback = re.search(r"([a-f0-9]{16,64})(?![a-f0-9])", text, flags=re.I)
+    return fallback.group(1).lower() if fallback else ""
+
+
+def _is_video_month_dir_name(name: str) -> bool:
+    n = str(name or "")
+    return len(n) == 7 and n[4] == "-" and n[:4].isdigit() and n[5:7].isdigit()
+
+
+def _keep_larger_video(entries: dict[str, str], *, key: str, path: Path) -> None:
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return
+    current = entries.get(key)
+    if current:
+        try:
+            if Path(current).stat().st_size >= size:
+                return
+        except OSError:
+            pass
+    entries[key] = str(path)
+
+
+def _get_or_build_video_dir_index(video_base_dir: Path) -> dict[str, dict[str, str]]:
+    """Build a WeFlow-style index for msg/video/YYYY-MM files."""
+    try:
+        base = video_base_dir.resolve()
+    except Exception:
+        base = video_base_dir
+    cache_key = str(base)
+    now = time.monotonic()
+    cached = _VIDEO_DIR_INDEX_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < VIDEO_DIR_INDEX_TTL_SECONDS:
+        return cached[1]
+
+    index: dict[str, dict[str, str]] = {}
+
+    def ensure_entry(key: str) -> dict[str, str]:
+        entry = index.get(key)
+        if entry is None:
+            entry = {}
+            index[key] = entry
+        return entry
+
+    try:
+        if not base.exists() or not base.is_dir():
+            return {}
+        month_dirs: list[Path] = []
+        try:
+            for child in base.iterdir():
+                try:
+                    if child.is_dir() and _is_video_month_dir_name(child.name):
+                        month_dirs.append(child)
+                except Exception:
+                    continue
+        except Exception:
+            month_dirs = []
+        month_dirs.sort(key=lambda x: x.name, reverse=True)
+        dirs_to_scan = [*month_dirs, base]
+        for d in dirs_to_scan:
+            try:
+                files = list(d.iterdir())
+            except Exception:
+                continue
+            for file_path in files:
+                try:
+                    if not file_path.is_file():
+                        continue
+                except Exception:
+                    continue
+                lower = file_path.name.lower()
+                if lower.endswith((".mp4", ".m4v", ".mov")):
+                    stem = lower.rsplit(".", 1)[0]
+                    key = _normalize_video_lookup_key(stem)
+                    if not key:
+                        continue
+                    entry = ensure_entry(key)
+                    _keep_larger_video(entry, key="video", path=file_path)
+                    if key.endswith("_raw"):
+                        base_key = key[:-4]
+                        _keep_larger_video(ensure_entry(base_key), key="video", path=file_path)
+                    else:
+                        _keep_larger_video(ensure_entry(f"{key}_raw"), key="video", path=file_path)
+                    continue
+
+                if not lower.endswith((".jpg", ".jpeg", ".png", ".webp")):
+                    continue
+                stem = lower.rsplit(".", 1)[0]
+                is_thumb = stem.endswith("_thumb")
+                if is_thumb:
+                    stem = stem[:-6]
+                key = _normalize_video_lookup_key(stem)
+                if not key:
+                    continue
+                entry = ensure_entry(key)
+                entry.setdefault("thumb" if is_thumb else "cover", str(file_path))
+                if key.endswith("_raw"):
+                    base_key = key[:-4]
+                    ensure_entry(base_key).setdefault("thumb" if is_thumb else "cover", str(file_path))
+    finally:
+        if len(_VIDEO_DIR_INDEX_CACHE) >= _VIDEO_DIR_INDEX_MAX_ENTRIES:
+            try:
+                oldest_key = min(_VIDEO_DIR_INDEX_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                _VIDEO_DIR_INDEX_CACHE.pop(oldest_key, None)
+            except Exception:
+                _VIDEO_DIR_INDEX_CACHE.clear()
+        _VIDEO_DIR_INDEX_CACHE[cache_key] = (now, index)
+    return index
+
+
+def _resolve_video_path_from_weflow_index(
+    *,
+    md5: str,
+    wxid_dir: Optional[Path],
+    db_storage_dir: Optional[Path],
+    want_thumb: bool,
+) -> Optional[Path]:
+    lookup_key = _normalize_video_lookup_key(md5)
+    if not lookup_key:
+        return None
+    bases: list[Path] = []
+    for root in [wxid_dir, db_storage_dir]:
+        if not root:
+            continue
+        bases.extend([root / "msg" / "video", root / "video"])
+
+    seen: set[str] = set()
+    keys = [lookup_key]
+    if lookup_key.endswith("_raw"):
+        keys.append(lookup_key[:-4])
+    else:
+        keys.append(f"{lookup_key}_raw")
+
+    best_video: dict[str, str] = {}
+    for base in bases:
+        try:
+            base_key = str(base.resolve())
+        except Exception:
+            base_key = str(base)
+        if base_key in seen:
+            continue
+        seen.add(base_key)
+        try:
+            if not base.exists() or not base.is_dir():
+                continue
+        except Exception:
+            continue
+        index = _get_or_build_video_dir_index(base)
+        for key in keys:
+            entry = index.get(key) or {}
+            candidates = [entry.get("thumb"), entry.get("cover")] if want_thumb else [entry.get("video")]
+            for candidate in candidates:
+                if not candidate:
+                    continue
+                p = Path(candidate)
+                try:
+                    if p.is_file():
+                        if want_thumb:
+                            return p
+                        _keep_larger_video(best_video, key="video", path=p)
+                except OSError:
+                    continue
+    return Path(best_video["video"]) if "video" in best_video else None
+
+
+def _resolve_local_chat_video(
+    *,
+    account_dir: Path,
+    md5: str,
+    wxid_dir: Optional[Path],
+    db_storage_dir: Optional[Path],
+    username: Optional[str],
+) -> Optional[Path]:
+    roots = [root for root in (wxid_dir, db_storage_dir) if root is not None]
+    if not roots:
+        return None
+    hardlink = _resolve_media_path_from_hardlink(
+        account_dir / "hardlink.db",
+        roots[0],
+        md5=md5,
+        kind="video",
+        username=username,
+        extra_roots=roots[1:],
+    )
+    if hardlink:
+        return hardlink
+    return _resolve_video_path_from_weflow_index(
+        md5=md5, wxid_dir=wxid_dir, db_storage_dir=db_storage_dir, want_thumb=False,
+    )
 
 
 def _resolve_media_path_for_kind(
