@@ -2039,6 +2039,31 @@ async def download_chat_emoji(req: EmojiDownloadRequest):
     }
 
 
+@router.get("/api/chat/media/announcement-image", summary="读取群公告本地图片")
+def get_announcement_image(request: Request, md5: str, size: int, account: Optional[str] = None):
+    if not _is_valid_md5(md5) or not 0 < size <= 100 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Invalid announcement image.")
+    root = _resolve_account_wxid_dir(_resolve_account_dir(account))
+    if root:
+        # WeChat may rename the original on each view. Match by size, then verify bytes.
+        for folder in (Path(root) / "temp/Ann", Path(root) / "business/favorite/temp/NoteCache"):
+            if not folder.is_dir():
+                continue
+            for path in folder.iterdir():
+                try:
+                    if path.is_symlink() or path.stat().st_size != size or not path.is_file():
+                        continue
+                    data = path.read_bytes()
+                except OSError:
+                    continue
+                if hashlib.md5(data).hexdigest() != md5.lower():
+                    continue
+                media_type = _detect_image_media_type(data[:32])
+                if media_type and media_type.startswith("image/") and _is_probably_valid_image(data, media_type):
+                    return _build_cached_media_response(request, data, media_type)
+    raise HTTPException(status_code=404, detail="Announcement image not cached.")
+
+
 @router.get("/api/chat/media/image", summary="获取图片消息资源")
 async def get_chat_image(
     request: Request,

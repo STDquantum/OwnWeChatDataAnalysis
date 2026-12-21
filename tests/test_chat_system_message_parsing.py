@@ -10,6 +10,22 @@ from wechat_decrypt_tool.chat_helpers import _parse_system_message_content
 
 
 class TestChatSystemMessageParsing(unittest.TestCase):
+    def test_profile_names_and_ids_follow_template_order(self):
+        raw = """room@chatroom:
+        <sysmsg><sysmsgtemplate><content_template type="tmpl_type_profile">
+        <template><![CDATA["$adder$"通过扫描"$from$"分享的二维码加入群聊]]></template>
+        <link_list>
+        <link name="from"><memberlist><member><username>wxid_b</username><nickname>同名</nickname></member></memberlist></link>
+        <link name="adder"><memberlist>
+        <member><username>wxid_a</username><nickname>同名</nickname></member>
+        <member><username>wxid_c</username></member>
+        </memberlist></link>
+        </link_list></content_template></sysmsgtemplate></sysmsg>"""
+        parts = []
+        result = _parse_system_message_content(raw, segments=parts)
+        self.assertEqual(result, '"同名、有人"通过扫描"同名"分享的二维码加入群聊')
+        self.assertEqual([part["username"] for part in parts if "username" in part], ["wxid_a", "wxid_c", "wxid_b"])
+
     def test_extract_replacemsg_for_revoke(self):
         raw_text = (
             '<sysmsg type="revokemsg"><revokemsg><replacemsg><![CDATA[“张三”撤回了一条消息]]>'

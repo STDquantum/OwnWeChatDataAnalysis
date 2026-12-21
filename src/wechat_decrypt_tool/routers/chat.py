@@ -336,8 +336,47 @@ def _resolve_system_message_display_name(
     return fallback or wd or su
 
 
+def _participant_list_segments(text: str, contact_db_path: Path, room: str) -> list[dict]:
+    # The initial join notice stores only names, unlike later profile templates.
+    prefix, marker, names = text.partition("群聊参与人还有：")
+    if not marker or not names or not room.endswith("@chatroom") or not contact_db_path.is_file():
+        return []
+    try:
+        db = sqlite3.connect(contact_db_path.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            rows = db.execute("""
+                SELECT nm.username, c.nick_name, s.nick_name, c.remark, s.remark
+                FROM chat_room cr JOIN chatroom_member cm ON cm.room_id = cr.id
+                JOIN name2id nm ON nm.rowid = cm.member_id
+                LEFT JOIN contact c ON c.username = nm.username
+                LEFT JOIN stranger s ON s.username = nm.username
+                WHERE cr.username = ?
+            """, (room,)).fetchall()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return []
+    candidates = {}
+    for username, *aliases in rows:
+        for alias in aliases:
+            if alias and username:
+                candidates.setdefault(alias.strip(), set()).add(username)
+    parts = [{"text": prefix + marker}]
+    for i, name in enumerate(names.split("、")):
+        if i:
+            parts.append({"text": "、"})
+        part = {"text": name}
+        ids = candidates.get(name.strip())
+        if ids and len(ids) == 1:
+            part.update(username=next(iter(ids)), matched=True)
+        parts.append(part)
+    return parts
+
+
 def _postprocess_special_message_content(
     *,
+    contact_db_path: Optional[Path] = None,
+    room: str = "",
     message: dict[str, Any],
     sender_contact_rows: dict[str, sqlite3.Row],
     fallback_display_names: dict[str, str],
@@ -351,8 +390,10 @@ def _postprocess_special_message_content(
     if local_type == 266287972401:
         message["content"] = _parse_pat_message(raw, sender_contact_rows)
     elif local_type == 10000:
+        segments = []
         message["content"] = _parse_system_message_content(
             raw,
+            segments=segments,
             resolve_display_name=lambda sender_username, fallback_display_name="": _resolve_system_message_display_name(
                 sender_username=sender_username,
                 fallback_display_name=fallback_display_name,
@@ -360,6 +401,11 @@ def _postprocess_special_message_content(
                 fallback_display_names=fallback_display_names,
             ),
         )
+
+        if not segments and contact_db_path and raw.startswith("你通过扫描二维码加入群聊"):
+            segments = _participant_list_segments(message["content"], contact_db_path, room)
+        if segments:
+            message["systemSegments"] = segments
 
     message.pop("_rawText", None)
 
@@ -1376,6 +1422,7 @@ def _append_full_messages_from_rows(
         from_name = ""
         from_username = ""
         record_item = ""
+        announcement_items = []
         image_md5 = ""
         emoji_md5 = ""
         emoji_url = ""
@@ -1419,7 +1466,7 @@ def _append_full_messages_from_rows(
         if local_type == 10000:
             render_type = "system"
             content_text = _parse_system_message_content(raw_text)
-        elif local_type == 49:
+        elif local_type in (49, 49 | (87 << 32)):
             parsed = _parse_app_message(raw_text)
             render_type = str(parsed.get("renderType") or "text")
             content_text = str(parsed.get("content") or "")
@@ -1428,6 +1475,7 @@ def _append_full_messages_from_rows(
             from_name = str(parsed.get("from") or "")
             from_username = str(parsed.get("fromUsername") or "")
             record_item = str(parsed.get("recordItem") or "")
+            announcement_items = parsed.get("announcementItems") or []
             quote_title = str(parsed.get("quoteTitle") or "")
             quote_content = str(parsed.get("quoteContent") or "")
             quote_thumb_url = str(parsed.get("quoteThumbUrl") or "")
@@ -1750,6 +1798,7 @@ def _append_full_messages_from_rows(
                 "from": from_name,
                 "fromUsername": from_username,
                 "recordItem": record_item,
+                **({"announcementItems": announcement_items} if announcement_items else {}),
                 "imageMd5": image_md5,
                 "imageFileId": image_file_id,
                 "imageGroupType": image_group_type,
@@ -2272,6 +2321,8 @@ def _postprocess_full_messages(
 
         _postprocess_special_message_content(
             message=m,
+            contact_db_path=contact_db_path,
+            room=username,
             sender_contact_rows=sender_contact_rows,
             fallback_display_names=fallback_display_names,
         )
@@ -3245,6 +3296,7 @@ def _collect_chat_messages(
                 from_name = ""
                 from_username = ""
                 record_item = ""
+                announcement_items = []
                 image_md5 = ""
                 emoji_md5 = ""
                 emoji_url = ""
@@ -3288,7 +3340,7 @@ def _collect_chat_messages(
                 if local_type == 10000:
                     render_type = "system"
                     content_text = _parse_system_message_content(raw_text)
-                elif local_type == 49:
+                elif local_type in (49, 49 | (87 << 32)):
                     parsed = _parse_app_message(raw_text)
                     render_type = str(parsed.get("renderType") or "text")
                     content_text = str(parsed.get("content") or "")
@@ -3297,6 +3349,7 @@ def _collect_chat_messages(
                     from_name = str(parsed.get("from") or "")
                     from_username = str(parsed.get("fromUsername") or "")
                     record_item = str(parsed.get("recordItem") or "")
+                    announcement_items = parsed.get("announcementItems") or []
                     quote_title = str(parsed.get("quoteTitle") or "")
                     quote_content = str(parsed.get("quoteContent") or "")
                     quote_thumb_url = str(parsed.get("quoteThumbUrl") or "")
@@ -3616,6 +3669,7 @@ def _collect_chat_messages(
                         "from": from_name,
                         "fromUsername": from_username,
                         "recordItem": record_item,
+                        **({"announcementItems": announcement_items} if announcement_items else {}),
                         "imageMd5": image_md5,
                         "imageFileId": image_file_id,
                         "imageGroupType": image_group_type,
@@ -4268,6 +4322,7 @@ def list_chat_messages(
                 from_name = ""
                 from_username = ""
                 record_item = ""
+                announcement_items = []
                 image_md5 = ""
                 emoji_md5 = ""
                 emoji_url = ""
@@ -4304,7 +4359,7 @@ def list_chat_messages(
                 if local_type == 10000:
                     render_type = "system"
                     content_text = _parse_system_message_content(raw_text)
-                elif local_type == 49:
+                elif local_type in (49, 49 | (87 << 32)):
                     parsed = _parse_app_message(raw_text)
                     render_type = str(parsed.get("renderType") or "text")
                     content_text = str(parsed.get("content") or "")
@@ -4313,6 +4368,7 @@ def list_chat_messages(
                     from_name = str(parsed.get("from") or "")
                     from_username = str(parsed.get("fromUsername") or "")
                     record_item = str(parsed.get("recordItem") or "")
+                    announcement_items = parsed.get("announcementItems") or []
                     quote_title = str(parsed.get("quoteTitle") or "")
                     quote_content = str(parsed.get("quoteContent") or "")
                     quote_thumb_url = str(parsed.get("quoteThumbUrl") or "")
@@ -4599,6 +4655,7 @@ def list_chat_messages(
                         "from": from_name,
                         "fromUsername": from_username,
                         "recordItem": record_item,
+                        **({"announcementItems": announcement_items} if announcement_items else {}),
                         "imageMd5": image_md5,
                         "imageFileId": image_file_id,
                         "emojiMd5": emoji_md5,
@@ -4976,6 +5033,8 @@ def list_chat_messages(
 
         _postprocess_special_message_content(
             message=m,
+            contact_db_path=contact_db_path,
+            room=username,
             sender_contact_rows=sender_contact_rows,
             fallback_display_names=fallback_display_names,
         )

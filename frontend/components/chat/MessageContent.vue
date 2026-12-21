@@ -404,6 +404,17 @@
                        </div>
                      </div>
                    </template>
+                  <button
+                    v-else-if="message.renderType === 'announcement'"
+                    type="button"
+                    class="wechat-chat-history-card wechat-special-card wechat-announcement msg-radius text-left"
+                    :class="{ 'wechat-special-sent-side': message.isSent }"
+                    @click.stop="openAnnouncement(message)"
+                  >
+                    <span class="block font-medium mb-1">群公告</span>
+                    <span class="line-clamp-10 whitespace-pre-wrap break-words">{{ message.content }}</span>
+                    <span class="block mt-3 text-blue-600 dark:text-blue-400">了解更多</span>
+                  </button>
                   <!-- 合并转发聊天记录（Chat History） -->
                   <div
                     v-else-if="message.renderType === 'chatHistory'"

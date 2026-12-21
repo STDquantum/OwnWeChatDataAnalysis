@@ -563,6 +563,16 @@
   transition: background-color 0.15s ease;
 }
 
+.wechat-chat-history-card.wechat-announcement {
+  width: min(360px, 100%);
+  max-width: 100%;
+  padding: 12px 14px;
+  color: var(--merged-history-title);
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
 .wechat-chat-history-card:hover {
   background: var(--merged-history-hover);
 }

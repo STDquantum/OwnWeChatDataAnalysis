@@ -377,6 +377,24 @@ export const useChatHistoryWindows = ({
     }
   }
 
+  const openAnnouncement = (message) => {
+    const name = selectedContact.value?.displayName
+    const items = message.announcementItems?.length ? message.announcementItems : [{ content: message.content }]
+    openFloatingWindow({
+      kind: 'announcement',
+      title: name ? `「${name}」的群公告` : '群公告',
+      width: 600,
+      height: 680,
+      info: { sender: message.senderDisplayName || message.sender, avatar: message.avatar, time: message.fullTime },
+      records: items.map(({ content, md5, size }) => ({
+        content,
+        imageUrl: md5 && size
+          ? `${apiBase}/chat/media/announcement-image?${new URLSearchParams({ account: selectedAccount.value, md5, size })}`
+          : ''
+      }))
+    })
+  }
+
   const openChatHistoryModal = (message) => {
     if (!process.client) return
     const { title0, info0, records0 } = buildChatHistoryWindowPayload(message, normalizeRecordItem)
@@ -495,6 +513,7 @@ export const useChatHistoryWindows = ({
     resolveChatHistoryLinkRecord,
     resolveChatHistoryLinkRecords,
     openChatHistoryLinkWindow,
+    openAnnouncement,
     openChatHistoryModal,
     openNestedChatHistory
   }

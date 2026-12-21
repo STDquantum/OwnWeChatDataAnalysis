@@ -32,7 +32,22 @@
       </div>
 
       <div class="chat-floating-window__body flex-1 overflow-auto">
-        <template v-if="win.kind === 'chatHistory'">
+        <article v-if="win.kind === 'announcement'" class="p-5 text-sm leading-6 break-words" :class="{ 'privacy-blur': privacyMode }">
+          <header class="flex items-center gap-3 mb-6">
+            <img v-if="win.info.avatar" :src="win.info.avatar" alt="" class="w-10 h-10 rounded-md" />
+            <div>
+              <div class="font-medium">{{ win.info.sender }}</div>
+              <div class="text-xs opacity-60">{{ win.info.time }}</div>
+            </div>
+          </header>
+          <template v-for="(item, idx) in win.records" :key="idx">
+            <button v-if="item.imageUrl && !item.failed" type="button" class="block my-3 cursor-zoom-in" @click="openImagePreview(item.imageUrl)">
+              <img :src="item.imageUrl" alt="群公告图片" class="max-w-full rounded-md" loading="lazy" @error="item.failed = true" />
+            </button>
+            <p v-else class="whitespace-pre-wrap">{{ item.failed ? '[图片未缓存]' : item.content }}</p>
+          </template>
+        </article>
+        <template v-else-if="win.kind === 'chatHistory'">
           <div v-if="win.loading" class="text-xs text-gray-500 text-center py-2">加载中...</div>
           <div v-if="!win.records || !win.records.length" class="text-sm text-gray-500 text-center py-10">
             没有可显示的聊天记录

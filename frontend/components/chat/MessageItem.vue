@@ -17,7 +17,25 @@
 
     <div v-if="message.renderType === 'system'" class="flex justify-center">
       <div class="message-time-divider px-2.5 py-0.5 text-xs">
-        {{ message.content }}
+        <template v-if="message.systemSegments?.length">
+          <span
+            v-for="(part, index) in message.systemSegments"
+            :key="index"
+            :class="{ 'system-member': part.username && !privacyMode }"
+            :tabindex="part.username && !privacyMode ? 0 : undefined"
+            @mouseenter="showMember($event, part)"
+            @focus="showMember($event, part)"
+            @mouseleave="memberTip = null"
+            @blur="memberTip = null"
+            @keydown.esc="memberTip = null"
+          >{{ part.text }}</span>
+          <Teleport v-if="memberTip && !privacyMode" to="body">
+            <div role="tooltip" class="system-member-tip" :style="memberTip.style">
+              {{ memberTip.username }}{{ memberTip.matched ? '（群成员匹配）' : '' }}
+            </div>
+          </Teleport>
+        </template>
+        <template v-else>{{ message.content }}</template>
       </div>
     </div>
 
@@ -90,7 +108,7 @@
 </template>
 
 <script>
-import { defineComponent, toRef } from 'vue'
+import { defineComponent, ref, toRef, unref } from 'vue'
 import ContactProfileCard from '~/components/chat/ContactProfileCard.vue'
 import MessageContent from '~/components/chat/MessageContent.vue'
 
@@ -102,7 +120,26 @@ export default defineComponent({
     message: { type: Object, required: true }
   },
   setup(props) {
+    const memberTip = ref(null)
+    const showMember = (event, part) => {
+      if (!part.username || unref(props.state.privacyMode)) return
+      const rect = event.currentTarget.getBoundingClientRect()
+      const x = event.clientX || rect.left + rect.width / 2
+      const y = event.clientY || rect.top
+      const margin = Math.min(168, window.innerWidth / 2)
+      memberTip.value = {
+        username: part.username,
+        matched: part.matched,
+        style: {
+          left: Math.max(margin, Math.min(x, window.innerWidth - margin)) + 'px',
+          top: (y < 76 ? y + 22 : y - 14) + 'px',
+          transform: y < 76 ? 'translateX(-50%)' : 'translate(-50%, -100%)'
+        }
+      }
+    }
     return {
+      memberTip,
+      showMember,
       ...props.state,
       message: toRef(props, 'message')
     }
@@ -111,6 +148,29 @@ export default defineComponent({
 </script>
 
 <style scoped>
+.system-member {
+  cursor: help;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.system-member:hover, .system-member:focus {
+  color: var(--app-text-primary);
+}
+.system-member-tip {
+  position: fixed;
+  z-index: 10000;
+  pointer-events: none;
+  width: max-content;
+  max-width: min(320px, 95vw);
+  overflow-wrap: anywhere;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #25272b;
+  color: white;
+  font: 13px/1.5 system-ui, sans-serif;
+  box-shadow: 0 2px 8px #0003;
+}
+
 .chat-contact-card {
   background-color: #f8faf8;
   border: 1px solid #d4dad5;

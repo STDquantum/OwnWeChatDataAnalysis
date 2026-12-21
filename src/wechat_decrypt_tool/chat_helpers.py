@@ -997,13 +997,57 @@ def _parse_chatroom_top_message(
     return f"{operator_display_name}{action}"
 
 
+def _system_profile_segments(text: str, resolve_display_name) -> list[dict[str, str]]:
+    # A room identifier can precede the XML. Bind members by link name, never by nickname.
+    start = text.find("<content_template")
+    end = text.find("</content_template>", start)
+    if start < 0 or end < 0:
+        return []
+    try:
+        node = ET.fromstring(text[start:end + len("</content_template>")])
+    except ET.ParseError:
+        return []
+    if node.get("type") != "tmpl_type_profile":
+        return []
+    template = (node.findtext("template") or node.findtext("plain") or "").strip()
+    links = {link.get("name"): link for link in node.findall("link_list/link")}
+    parts = []
+    for i, token in enumerate(re.split(r"\$([\w-]+)\$", template)):
+        if i % 2 == 0:
+            if token:
+                parts.append({"text": token})
+            continue
+        link = links.get(token)
+        members = link.findall("memberlist/member") if link is not None else []
+        if not members:
+            parts.append({"text": (link.findtext("title") if link is not None else "") or "有人"})
+        for index, member in enumerate(members):
+            if index:
+                parts.append({"text": "、"})
+            username = (member.findtext("username") or "").strip()
+            name = (member.findtext("nickname") or "").strip()
+            if username and (not name or name == username):
+                name = (resolve_display_name(username, "") or "").strip() if resolve_display_name else ""
+            parts.append({"text": name if name and name != username else "有人", "username": username})
+    return parts
+
+
 def _parse_system_message_content(
     raw_text: str,
     resolve_display_name: Optional[Callable[[str, str], str]] = None,
+    *,
+    segments: Optional[list[dict[str, str]]] = None,
 ) -> str:
     text = str(raw_text or "").strip()
     if not text:
         return "[系统消息]"
+
+    if "tmpl_type_profile" in text:
+        parts = _system_profile_segments(text, resolve_display_name)
+        if parts:
+            if segments is not None:
+                segments.extend(parts)
+            return "".join(part["text"] for part in parts)
 
     def _clean_system_text(value: str) -> str:
         candidate = str(value or "").strip()
@@ -1233,6 +1277,50 @@ def _parse_quote_message(text: str) -> str:
     return "[引用消息]"
 
 
+def _parse_group_announcement(text: str) -> dict[str, Any]:
+    raw = _extract_xml_tag_text(text, "announcement")
+    if raw.startswith("&lt;"):
+        raw = html.unescape(raw)
+    # The message decoder may already have unescaped URL query separators.
+    # Keep valid XML entities intact when repairing the embedded notice.
+    raw = re.sub(r"&(?!amp;|lt;|gt;|quot;|apos;|#[0-9]+;|#x[0-9a-fA-F]+;)", "&amp;", raw) if raw.startswith("<") else raw
+    blocks = []
+    if raw.startswith("<"):
+        try:
+            notice = ET.fromstring(raw)
+        except ET.ParseError:
+            notice = None
+        for item in notice.findall("./datalist/dataitem") if notice is not None else []:
+            kind = item.get("datatype")
+            if kind == "2":
+                digest = (item.findtext("fullmd5") or "").strip().lower()
+                size = (item.findtext("fullsize") or "").strip()
+                blocks.append({
+                    "content": "[图片]",
+                    "md5": digest if re.fullmatch(r"[0-9a-f]{32}", digest) else "",
+                    "size": int(size) if re.fullmatch(r"[0-9]{1,10}", size) else 0,
+                })
+            elif kind == "1":
+                body = (item.findtext("datadesc") or item.findtext("datatitle") or "").strip()
+                if body:
+                    blocks.append({"content": body})
+            elif (item.findtext("datafmt") or "").lower().lstrip(".") not in ("htm", "html"):
+                blocks.append({"content": item.findtext("datatitle") or "[附件]"})
+    elif raw:
+        blocks.append({"content": raw})
+    if not blocks:
+        fallback = _extract_xml_tag_text(text, "textannouncement")
+        if fallback:
+            blocks.append({"content": fallback})
+    preview = "\n".join(block["content"] for block in blocks)
+    return {
+        "renderType": "announcement",
+        "title": "群公告",
+        "content": preview or _extract_xml_tag_text(text, "des") or _extract_xml_tag_text(text, "title") or "[群公告]",
+        "announcementItems": blocks,
+    }
+
+
 def _parse_app_message(text: str) -> dict[str, Any]:
     def _extract_appmsg_type(xml_text: str) -> int:
         """提取 <appmsg> 直系子节点的 <type>，避免被 refermsg/recorditem/weappinfo 等嵌套块里的 <type> 干扰。"""
@@ -1268,6 +1356,8 @@ def _parse_app_message(text: str) -> dict[str, Any]:
             return 0
 
     app_type = _extract_appmsg_type(text)
+    if app_type == 87:
+        return _parse_group_announcement(text)
     title = _extract_xml_tag_text(text, "title")
     des = _extract_xml_tag_text(text, "des")
     url = _normalize_xml_url(_extract_xml_tag_text(text, "url"))
