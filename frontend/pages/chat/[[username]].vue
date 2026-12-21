@@ -1,10 +1,18 @@
 <template>
   <div class="chat-page-shell relative h-screen w-full min-w-0 flex overflow-hidden">
-    <SessionListPanel :state="chatState" />
+    <SessionListPanel :state="chatState" :flatten="flatten" :flatten-items="flattenItems" :flatten-error="flattenError"
+      @flatten="openFlattenDialog(null)" @show-flatten="showFlatten" />
+    <FlattenDialog v-if="flattenOpen" :account="selectedAccount" :contacts="contacts"
+      :initial="selectedContact?.username" :privacy="privacyMode" :config="editingFlatten" :revision="contactChangeSeq"
+      :items="flattenItems" @close="flattenOpen = false" @apply="applyFlatten" @remove="removeFlatten" />
 
     <div class="chat-page-main flex-1 flex flex-col min-h-0 min-w-0">
       <div class="flex-1 flex min-h-0 min-w-0">
-        <ConversationPane :state="chatState" />
+        <ConversationPane v-show="!flattenActive" :state="chatState" />
+        <FlattenPane v-if="flatten" ref="flattenPane" :key="flatten.id + ':' + flattenVersion"
+          :config="flatten" :state="chatState" :api-base="apiBase" :active="flattenActive"
+          :revision="realtimeChangeSeq" @position="collection.remember"
+          @edit="openFlattenDialog(flatten)" @locate="locateFlattenMessage" />
       </div>
     </div>
 
@@ -27,6 +35,9 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 
 import ResourceSidebar from '~/components/chat/ResourceSidebar.vue'
+import FlattenDialog from '~/components/chat/FlattenDialog.vue'
+import FlattenPane from '~/components/chat/FlattenPane.vue'
+import { useFlattenCollection } from '~/lib/chat/flatten-memory'
 import VoiceTranscriptionSidebar from '~/components/chat/VoiceTranscriptionSidebar.vue'
 import GroupMembersSidebar from '~/components/chat/GroupMembersSidebar.vue'
 import { useApi } from '~/composables/useApi'
@@ -63,6 +74,11 @@ useHead({
 })
 
 const route = useRoute()
+const flattenOpen = ref(false)
+const flattenPane = ref(null)
+const editingFlatten = ref(null)
+const collection = useFlattenCollection()
+const { current: flatten, items: flattenItems, active: flattenActive, version: flattenVersion, error: flattenError } = collection
 const api = useApi()
 const apiBase = useApiBase()
 const { openDialog: openSettingsDialog } = useSettingsDialog()
@@ -168,6 +184,7 @@ const {
   toggleSeq: realtimeToggleSeq,
   lastToggleAction: realtimeLastToggleAction,
   changeSeq: realtimeChangeSeq,
+  contactChangeSeq,
   messageEvent: realtimeMessageEvent,
   messageEventSeq: realtimeMessageEventSeq
 } = storeToRefs(realtimeStore)
@@ -353,6 +370,7 @@ const runMessageLoad = async ({ username, reset = true, deferUntilPaint = false,
 
 const selectContact = async (contact, options = {}) => {
   if (!contact) return
+  collection.select(null)
   const selectionReason = String(options.reason || 'manual-select').trim() || 'manual-select'
   const loadToken = nextMessageLoadToken()
   const nextUsername = contact?.username || ''
@@ -916,6 +934,7 @@ const onAccountChange = async () => {
       reason: 'account-change',
       fallbackToFirstWhenMissing: true
     })
+    if (accountAtStart === selectedAccount.value) restoreFlattenSession(true)
     logChatBootstrap('accountChange:end', {
       selectedAccount: selectedAccount.value,
       selectedUsername: selectedContact.value?.username || '',
@@ -953,11 +972,14 @@ const onGlobalKeyDown = (event) => {
 
   if ((event.ctrlKey || event.metaKey) && lower === 'f') {
     event.preventDefault()
+    if (flattenOpen.value) return
+    if (flatten.value) return flattenPane.value?.openSearch()
     void openChatMessageSearch()
     return
   }
 
   if (key === 'Escape') {
+    if (!previewImageUrl.value && !previewVideoUrl.value && !flattenOpen.value) flattenPane.value?.closeTools()
     if (contextMenu.value.visible) closeContextMenu()
     if (previewImageUrl.value) closeImagePreview()
     if (previewVideoUrl.value) closeVideoPreview()
@@ -1011,6 +1033,7 @@ const maybeRefreshMediaOnResume = () => {
 
 const onWindowFocus = () => {
   maybeRefreshMediaOnResume()
+  queueRealtimeSessionsRefresh()
 }
 
 const onVisibilityChange = () => {
@@ -1075,10 +1098,13 @@ onMounted(async () => {
     requestedUsername: routeUsername.value,
     deferLoadMessages: deferInitialConversationBoot
   })
+  const hasExplicitRoute = !!routeUsername.value
   await applyRouteSelection({
     deferLoadMessages: deferInitialConversationBoot,
     reason: deferInitialConversationBoot ? 'initial-route-post-paint' : 'initial-route'
   })
+  restoreFlattenSession(!hasExplicitRoute)
+  if (contactChangeSeq.value) queueRealtimeSessionsRefresh()
   logChatBootstrap('applyRouteSelection:end', {
     selectedUsername: selectedContact.value?.username || '',
     requestedUsername: routeUsername.value
@@ -1222,6 +1248,67 @@ watch([
   searchState.timeSidebarOpen
 ], (opened) => {
   if (opened.some(Boolean)) groupMembersSidebarOpen.value = false
+})
+
+function restoreFlattenSession(reopen) {
+  collection.restore(selectedAccount.value, contacts.value, reopen)
+  if (flatten.value) showFlatten(flatten.value)
+}
+function openFlattenDialog(item) {
+  collection.restore(selectedAccount.value, contacts.value, false)
+  editingFlatten.value = item
+  flattenOpen.value = true
+}
+watch(flatten, () => messageState.currentPlayingVoice.value?.pause())
+watch(contactChangeSeq, () => queueRealtimeSessionsRefresh())
+watch(contacts, list => {
+  const sources = flatten.value?.sources
+  if (!sources) return
+  for (const c of list) if (sources.has(c.username)) sources.set(c.username, c)
+})
+// The normal session list only contains the first 400 contacts.
+watch([flatten, contactChangeSeq], async ([config], _, onCleanup) => {
+  if (!config) return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  try {
+    const result = await api.listChatSessions({
+      account: config.account, source: 'decrypted', limit: 2000, preview: 'none', signal: controller.signal
+    })
+    if (controller.signal.aborted) return
+    config.selfNickname = result.selfNickname
+    for (const c of result.sessions || []) if (config.sources.has(c.username)) config.sources.set(c.username, c)
+  } catch {
+    // Keep existing labels when the snapshot is temporarily unavailable.
+  }
+})
+function showFlatten(item) {
+  closeVoiceSidebar()
+  messageState.closeResourceSidebar()
+  searchState.closeMessageSearch('flatten')
+  searchState.closeTimeSidebar()
+  groupMembersSidebarOpen.value = false
+  collection.select(item)
+}
+function applyFlatten(config) {
+  collection.apply(config, editingFlatten.value)
+  flattenOpen.value = false
+  showFlatten(flatten.value)
+}
+function removeFlatten() {
+  collection.remove(editingFlatten.value)
+  editingFlatten.value = null
+  flattenOpen.value = false
+}
+function locateFlattenMessage(hit) {
+  collection.select(null)
+  nextTick(() => searchState.locateSearchHit(hit))
+}
+watch(selectedAccount, () => {
+  flattenPane.value?.rememberPosition()
+  flattenOpen.value = false
+  editingFlatten.value = null
+  collection.reset()
 })
 
 const chatState = {

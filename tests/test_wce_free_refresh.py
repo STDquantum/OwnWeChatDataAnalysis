@@ -277,6 +277,22 @@ def test_sse_stream_delivers_a_message_to_subscriber(tmp_path):
         assert json.loads(lines[1].removeprefix('data:').strip())==event
     finally: stream.close()
 
+def test_contact_only_change_notifies_chat(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    engine = rt.RealtimeEngine(tmp_path, tmp_path, b'k' * 32)
+    def source(name, changed):
+        return SimpleNamespace(source=tmp_path / name, plain=tmp_path / name, sync=lambda: changed,
+                               pages_applied=0, full_rebuilds=0)
+    monkeypatch.setattr(engine, '_tailers_for_sources', lambda: [
+        source('message_0.db', False), source('contact.db', True)
+    ])
+    events = engine.subscribe()
+    engine.loop_once(chat_only=True)
+    notice = events.get_nowait()
+    assert notice['type'] == 'conversation_updated'
+    assert notice['contactsChanged'] is True
+
+
 def test_chat_refresh_excludes_sns_failure(tmp_path, monkeypatch):
     from types import SimpleNamespace
     engine=rt.RealtimeEngine(tmp_path,tmp_path,b'k'*32)

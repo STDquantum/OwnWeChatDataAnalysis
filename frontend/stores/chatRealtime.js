@@ -28,6 +28,7 @@ export const useChatRealtimeStore = defineStore('chatRealtime', () => {
   const toggleSeq = ref(0)
   const lastToggleAction = ref('')
   const changeSeq = ref(0)
+  const contactChangeSeq = ref(0)
   const messageEvent = ref(null)
   const messageEventSeq = ref(0)
   const priorityUsername = ref('')
@@ -315,9 +316,11 @@ export const useChatRealtimeStore = defineStore('chatRealtime', () => {
         const data = JSON.parse(String(ev.data || '{}'))
         const type = String(data?.type || '').trim().toLowerCase()
         if (type === 'ready') {
+          contactChangeSeq.value++
           return
         }
         if (type === 'conversation_updated') {
+          if (data.contactsChanged) contactChangeSeq.value++
           messageEvent.value = data
           changeSeq.value += 1
           return
@@ -487,6 +490,7 @@ export const useChatRealtimeStore = defineStore('chatRealtime', () => {
     toggleSeq,
     lastToggleAction,
     changeSeq,
+    contactChangeSeq,
     messageEvent,
     messageEventSeq,
     priorityUsername,

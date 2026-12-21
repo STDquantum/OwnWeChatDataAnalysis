@@ -1,6 +1,18 @@
 <template>
+                  <div v-if="message.contactCard" class="contact-share msg-radius">
+                    <div class="flex items-center gap-3 px-3 py-3">
+                      <span class="contact-share-icon" aria-hidden="true">
+                        <i class="fa-solid" :class="message.type === 37 ? 'fa-user-plus' : 'fa-address-card'"></i>
+                      </span>
+                      <div class="min-w-0">
+                        <div class="font-medium break-words">{{ message.contactCard.name || message.contactCard.label }}</div>
+                        <div v-if="message.contactCard.detail" class="mt-1 text-xs whitespace-pre-wrap break-words opacity-75">{{ message.contactCard.detail }}</div>
+                      </div>
+                    </div>
+                    <div class="border-t text-xs px-3 py-1.5 opacity-65" style="border-color:var(--session-list-border)">{{ message.contactCard.label }}</div>
+                  </div>
                   <LinkCard
-                    v-if="message.renderType === 'link'"
+                    v-else-if="message.renderType === 'link'"
                     :href="message.url"
                     :heading="message.title || message.content"
                     :abstract="message.content"
@@ -790,6 +802,24 @@ export default defineComponent({
 </script>
 
 <style scoped>
+.contact-share {
+  width: min(260px, 55vw);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.contact-share-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  background: #0596691a;
+  color: #059669;
+  border-radius: 7px;
+  font-size: 18px;
+}
 .chat-mention {
   color: #576b95;
   font-weight: 500;

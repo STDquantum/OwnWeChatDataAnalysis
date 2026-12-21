@@ -1,3 +1,4 @@
+import base64
 import ctypes
 import datetime
 import glob
@@ -24,7 +25,7 @@ from fastapi import HTTPException
 
 from .account_source_policy import source_metadata_prefers_decrypted_snapshot
 from .chat_accounts import list_chat_account_names, resolve_chat_account_context
-from .chat_helpers import _decode_message_content
+from .chat_helpers import _decode_message_content, _extract_xml_tag_text
 from .logging_config import get_logger
 from .sqlite_diagnostics import is_usable_sqlite_db
 
@@ -654,7 +655,69 @@ def _first_emoticon_match(text: str, patterns: tuple[re.Pattern[str], ...]) -> s
     return ""
 
 
+APP_EMOJI_TYPE = 49 | (8 << 32)
+_app_emoji_urls: OrderedDict[tuple[str, str], str] = OrderedDict()
+_app_emoji_lock = threading.Lock()
+
+
+def _app_emoji_url(text: str, md5: str) -> str:
+    # emojiinfo starts with protobuf fields 1 (content MD5) and 2 (original image URL).
+    encoded = _extract_xml_tag_text(text, "emojiinfo")
+    if not encoded or len(encoded) > 65536 or not md5:
+        return ""
+    try:
+        data = base64.b64decode(encoded)
+        if data[:2] != b"\x0a\x20" or data[2:34].decode("ascii").lower() != md5 or data[34] != 0x12:
+            return ""
+        size = 0
+        for i in range(3):
+            b = data[35 + i]
+            size |= (b & 127) << (7 * i)
+            if b < 128:
+                offset = 36 + i
+                if size > 8192 or offset + size > len(data):
+                    return ""
+                url = data[offset:offset + size].decode("ascii")
+                if re.fullmatch(r"https?://vweixinf\.tc\.qq\.com/[!-~]+", url):
+                    return url
+                break
+    except (ValueError, IndexError):
+        pass
+    return ""
+
+
+def _remember_app_emoji(account_dir: Path, text: str) -> str:
+    md5 = _normalize_emoticon_md5(_extract_xml_tag_text(text, "emoticonmd5"))
+    url = _app_emoji_url(text, md5)
+    if url:
+        key = (str(account_dir), md5)
+        with _app_emoji_lock:
+            _app_emoji_urls[key] = url
+            _app_emoji_urls.move_to_end(key)
+            if len(_app_emoji_urls) > 1024:
+                _app_emoji_urls.popitem(last=False)
+    return md5
+
+
+def _valid_emoji_image(data: bytes, media_type: str, md5: str) -> bool:
+    if _is_probably_valid_image(data, media_type):
+        return True
+    # Some original GIFs have trailing metadata. Only accept a verified, decodable
+    # image in this fallback, without relaxing validation for unrelated media.
+    if media_type != "image/gif" or hashlib.md5(data).hexdigest() != md5.lower():
+        return False
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(data), formats=["GIF"]) as image:
+            image.load()
+        return True
+    except Exception:
+        return False
+
+
 def _extract_emoticon_message_md5(text: str) -> str:
+    if "<emoticonmd5>" in text:
+        return _normalize_emoticon_md5(_extract_xml_tag_text(text, "emoticonmd5"))
     return _normalize_emoticon_md5(_first_emoticon_match(text, (_EMOTICON_MD5_ATTR_RE, _EMOTICON_MD5_TAG_RE)))
 
 
@@ -671,6 +734,10 @@ def _extract_emoticon_message_aes_key(text: str) -> str:
 def _extract_emoticon_message_urls(text: str) -> list[str]:
     if not text:
         return []
+    if "<emojiinfo>" in text:
+        original = _app_emoji_url(text, _extract_emoticon_message_md5(text))
+        if original:
+            return [original]
     out: list[str] = []
     seen: set[str] = set()
     for match in _EMOTICON_HTTP_URL_RE.finditer(text):
@@ -1004,7 +1071,7 @@ def _collect_emoticon_download_catalog_cached(
                 quoted = _quote_sqlite_ident(table_name)
                 try:
                     rows = conn.execute(
-                        f"SELECT compress_content, message_content, packed_info_data FROM {quoted} WHERE local_type = 47"
+                        f"SELECT compress_content, message_content, packed_info_data FROM {quoted} WHERE local_type IN (47, {APP_EMOJI_TYPE})"
                     )
                 except Exception:
                     continue
@@ -1123,7 +1190,7 @@ def _find_emoticon_message_remote_source(account_dir: Path, md5: str) -> dict[st
                 quoted = _quote_sqlite_ident(table_name)
                 try:
                     rows = conn.execute(
-                        f"SELECT compress_content, message_content FROM {quoted} WHERE local_type = 47"
+                        f"SELECT compress_content, message_content FROM {quoted} WHERE local_type IN (47, {APP_EMOJI_TYPE})"
                     )
                 except Exception:
                     continue
@@ -1153,7 +1220,7 @@ def _find_emoticon_message_remote_source(account_dir: Path, md5: str) -> dict[st
     return {}
 
 
-def _try_fetch_emoticon_from_sources(urls: list[str], aes_keys: list[str]) -> tuple[Optional[bytes], Optional[str]]:
+def _try_fetch_emoticon_from_sources(urls: list[str], aes_keys: list[str], md5: str = "") -> tuple[Optional[bytes], Optional[str]]:
     for url in urls:
         try:
             payload = _download_http_bytes(url)
@@ -1183,7 +1250,7 @@ def _try_fetch_emoticon_from_sources(urls: list[str], aes_keys: list[str]) -> tu
                 except Exception:
                     pass
 
-            if mt.startswith("image/") and (not _is_probably_valid_image(data2, mt)):
+            if mt.startswith("image/") and (not _valid_emoji_image(data2, mt, md5)):
                 continue
             if mt != "application/octet-stream":
                 return data2, mt
@@ -1223,11 +1290,15 @@ def _try_fetch_emoticon_from_remote(
             if aes_key:
                 aes_keys.append(aes_key)
 
-    data, media_type = _try_fetch_emoticon_from_sources(urls, aes_keys)
+    with _app_emoji_lock:
+        original = _app_emoji_urls.get((str(account_dir), md5s))
+    if original and original not in urls:
+        urls.insert(0, original)
+    data, media_type = _try_fetch_emoticon_from_sources(urls, aes_keys, md5s)
     if data is not None and media_type:
         return data, media_type
 
-    if source:
+    if source or original:
         return None, None
 
     message_source = _find_emoticon_message_remote_source(Path(account_dir), md5s)
@@ -1241,6 +1312,7 @@ def _try_fetch_emoticon_from_remote(
     return _try_fetch_emoticon_from_sources(
         [u for u in message_urls if u and _is_safe_http_url(u)],
         [k for k in message_aes_keys if k],
+        md5s,
     )
 
 

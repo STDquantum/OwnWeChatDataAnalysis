@@ -200,6 +200,7 @@ export const useApi = () => {
     if (params && params.limit != null) query.set('limit', String(params.limit))
     if (params && params.include_hidden != null) query.set('include_hidden', String(!!params.include_hidden))
     if (params && params.include_official != null) query.set('include_official', String(!!params.include_official))
+    if (params?.preview) query.set('preview', params.preview)
     if (params && params.source) query.set('source', params.source)
     const url = '/chat/sessions' + (query.toString() ? `?${query.toString()}` : '')
     return await request(url, params?.signal ? { signal: params.signal } : {})
@@ -1139,6 +1140,7 @@ export const useApi = () => {
     deleteChatAccount,
     listChatSessions,
     listChatMessages,
+    flattenChat: (body, signal) => request('/chat/flatten', { method: 'POST', body, signal }),
     getChatMessageRaw,
     getChatRealtimeStatus,
     syncChatRealtimeMessages,

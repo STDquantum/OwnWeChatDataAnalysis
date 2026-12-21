@@ -55,8 +55,26 @@
           </div>
         </div>
 
+        <button type="button" class="mx-2 my-1.5 rounded-md border border-emerald-600/30 py-1.5 text-sm text-emerald-600 hover:bg-emerald-500/10"
+          :disabled="!selectedAccount" @click="$emit('flatten')">
+          <i class="fa-solid fa-plus mr-1.5" aria-hidden="true"></i>新建展平聊天
+        </button>
+        <p v-if="flattenError" role="alert" class="px-3 py-1 text-xs text-red-500">{{ flattenError }}</p>
         <!-- 联系人列表 -->
-        <div class="session-list-scroll flex-1 overflow-y-auto min-h-0">
+        <div ref="sessionScroll" class="session-list-scroll flex-1 overflow-y-auto min-h-0">
+          <button v-for="item in flattenItems" :key="item.id" type="button"
+            class="session-list-item flex w-full h-[56px] items-center gap-2.5 px-3 text-left"
+            :aria-current="flatten?.id === item.id ? 'true' : undefined"
+            :class="{ 'session-list-item--selected': flatten?.id === item.id }" @click="$emit('show-flatten', item)">
+            <span class="session-list-avatar grid h-9 w-9 shrink-0 place-items-center rounded-md bg-emerald-600 text-white">
+              <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+            </span>
+            <span class="min-w-0">
+              <span class="session-list-item-name block truncate text-[14px]" :title="privacyMode ? '' : item.name"
+                :class="{ 'privacy-blur': privacyMode }">{{ item.name }}</span>
+              <span class="session-list-item-time block truncate text-xs">{{ item.usernames.length }} 个会话 · {{ item.range }}</span>
+            </span>
+          </button>
           <div v-if="isLoadingContacts" class="px-3 py-4 h-full overflow-hidden">
             <div v-for="i in 15" :key="i" class="flex h-[56px] items-center gap-2.5">
               <div class="h-9 w-9 shrink-0 rounded-md bg-gray-200 skeleton-pulse"></div>
@@ -75,7 +93,7 @@
               class="session-list-item flex h-[56px] cursor-pointer items-center px-3 transition-colors duration-150"
               :class="{
                 'session-list-item--top': contact.isTop,
-                'session-list-item--selected': selectedContact?.id === contact.id
+                'session-list-item--selected': !flatten && selectedContact?.id === contact.id
               }"
               @click="selectContact(contact)">
               <div class="flex w-full min-w-0 items-center gap-2.5">
@@ -240,11 +258,19 @@ import { formatSessionListTime } from '~/lib/chat/formatters'
 
 export default defineComponent({
   name: 'SessionListPanel',
+  emits: ['flatten', 'show-flatten'],
   props: {
+    flatten: Object,
+    flattenItems: Array,
+    flattenError: String,
     state: { type: Object, required: true }
   },
   setup(props) {
     const api = useApi()
+    const sessionScroll = ref(null)
+    watch(() => props.flatten?.id, id => {
+      if (id) sessionScroll.value?.querySelector('button[aria-current="true"]')?.scrollIntoView?.({ block: 'nearest' })
+    }, { flush: 'post' })
     const generalSearchPanelOpen = ref(false)
     const generalSearchLoading = ref(false)
     const generalSearchError = ref('')
@@ -566,6 +592,7 @@ export default defineComponent({
 
     return {
       ...props.state,
+      sessionScroll,
       generalSearchPanelOpen,
       generalSearchLoading,
       generalSearchError,

@@ -295,8 +295,8 @@ class RealtimeEngine:
         for db in sorted(self.storage.rglob("*.db")):
             if db.name.endswith("-wal"):
                 continue
-            # 实时只需要会话表 + 消息库；其余库（联系人/收藏/朋友圈）按需再解，避免每轮都做 PBKDF2
-            if db.name not in ("session.db", "sns.db") and not _MESSAGE_DB_RE.match(db.name):
+            # Contact remarks can change without a new message or session update.
+            if db.name not in ("session.db", "contact.db", "sns.db") and not _MESSAGE_DB_RE.match(db.name):
                 continue
             rel = db.relative_to(self.storage)
             plain = self.decrypted_dir / f"{db.stem}.db"
@@ -322,20 +322,25 @@ class RealtimeEngine:
             if only:
                 tailers = [t for t in tailers if t.source.name in only]
             if chat_only:
-                tailers = [t for t in tailers if t.source.name == "session.db" or _MESSAGE_DB_RE.match(t.source.name)]
+                tailers = [t for t in tailers if t.source.name in ("session.db", "contact.db") or _MESSAGE_DB_RE.match(t.source.name)]
             changed = False
+            contacts_changed = False
             errors = []
             failed_snapshots = set()
             if only is None and not any(_MESSAGE_DB_RE.match(t.source.name) for t in tailers):
                 errors.append("未发现可刷新的消息数据库")
             for t in tailers:
                 try:
-                    changed = t.sync() or changed
+                    if t.sync():
+                        changed = True
+                        if t.source.name == "contact.db":
+                            contacts_changed = True
                 except Exception as exc:  # noqa: BLE001
                     errors.append(f"{t.source.name}: {type(exc).__name__}: {exc}")
                     failed_snapshots.add(t.plain.name)
             self.stats["last_error"] = "; ".join(errors)
             self.stats["snapshot_changed"] = changed
+            self.stats["contacts_changed"] = contacts_changed
             self.stats["pages_applied"] = sum(t.pages_applied for t in tailers)
             self.stats["full_rebuilds"] = sum(t.full_rebuilds for t in tailers)
             self.stats["polls"] += 1
@@ -412,7 +417,8 @@ class RealtimeEngine:
         for e in events:
             self._publish(e)
         if self.stats.get("snapshot_changed"):
-            self._publish({"type": "conversation_updated", "account": canonical_account(self.account_dir.name)})
+            self._publish({"type": "conversation_updated", "account": canonical_account(self.account_dir.name),
+                           "contactsChanged": self.stats.get("contacts_changed", False)})
         return events
 
     def start(self, interval: float = 2.0) -> None:

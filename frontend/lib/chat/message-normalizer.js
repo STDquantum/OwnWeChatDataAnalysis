@@ -78,7 +78,7 @@ export const createMessageNormalizer = ({
 }) => {
   return (msg) => {
     const account = String(getSelectedAccount?.() || '').trim()
-    const contact = getSelectedContact?.() || null
+    const contact = getSelectedContact?.(msg) || null
     const username = String(contact?.username || '').trim()
     const localMediaVersion = Number(getLocalMediaVersion?.() || 0)
     const serverIdStr = String(msg.serverIdStr || (msg.serverId != null ? String(msg.serverId) : '')).trim()
@@ -296,6 +296,7 @@ export const createMessageNormalizer = ({
       senderEnterpriseName: String(msg.senderEnterpriseName || '').trim(),
       content: msg.content || '',
       systemSegments: msg.systemSegments,
+      contactCard: msg.contactCard || null,
       time: formatMessageTime(msg.createTime),
       fullTime: formatMessageFullTime(msg.createTime),
       createTime: Number(msg.createTime || 0),

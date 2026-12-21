@@ -330,7 +330,7 @@ export const useChatExport = ({ api, apiBase, contacts, selectedAccount, selecte
     }
   }
 
-  const loadExportTargets = async ({ selectFiltered = false } = {}) => {
+  const loadExportTargets = async ({ selectFiltered = false, keepSelection = false } = {}) => {
     if (!selectedAccount.value) return
     const selectedBeforeLoad = normalizeExportSelectedUsernames(exportSelectedUsernames.value)
     const filteredBeforeLoad = getExportFilteredUsernames(exportListTab.value)
@@ -362,7 +362,7 @@ export const useChatExport = ({ api, apiBase, contacts, selectedAccount, selecte
         .map(normalizeExportTargetContact)
         .filter((contact) => !!contact.username)
       exportTargetsLoaded.value = true
-      if (selectFiltered || selectedWasCurrentFiltered || selectedNowMatchesPreloadFilter || selectedNowMatchesCurrentFilter) {
+      if (!keepSelection && (selectFiltered || selectedWasCurrentFiltered || selectedNowMatchesPreloadFilter || selectedNowMatchesCurrentFilter)) {
         selectExportFilteredContacts(exportListTab.value)
       }
     } catch (error) {
@@ -773,7 +773,7 @@ export const useChatExport = ({ api, apiBase, contacts, selectedAccount, selecte
     startExportHttpPolling(exportId)
   }
 
-  const openExportModal = () => {
+  const openExportModal = (options = {}) => {
     exportModalOpen.value = true
     exportError.value = ''
     exportTargetsError.value = ''
@@ -797,6 +797,14 @@ export const useChatExport = ({ api, apiBase, contacts, selectedAccount, selecte
     exportDownloadRemoteMedia.value = false
     const defaultListTab = selectedContact.value?.username ? 'current' : 'all'
     exportScope.value = 'selected'
+    if (options?.flatten) {
+      const { usernames, startDate, endDate } = options.flatten
+      setExportSelectedUsernames(usernames)
+      exportStartLocal.value = startDate ? startDate + 'T00:00' : ''
+      exportEndLocal.value = endDate ? endDate + 'T23:59:59' : ''
+      loadExportTargets({ keepSelection: true })
+      return
+    }
     exportListTab.value = defaultListTab
     selectExportFilteredContacts(defaultListTab)
     loadExportTargets({ selectFiltered: true })

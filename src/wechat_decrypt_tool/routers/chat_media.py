@@ -53,6 +53,7 @@ from ..media_helpers import (
     _get_resource_dir,
     _guess_media_type_by_path,
     _is_probably_valid_image,
+    _valid_emoji_image,
     _image_payload_score,
     _prefer_local_image_resource,
     _save_best_image_resource,
@@ -2640,7 +2641,7 @@ async def get_chat_emoji(
     if decrypted_path:
         data = decrypted_path.read_bytes()
         media_type = _detect_image_media_type(data[:32])
-        if media_type != "application/octet-stream" and _is_probably_valid_image(data, media_type):
+        if media_type != "application/octet-stream" and _valid_emoji_image(data, media_type, md5):
             return Response(content=data, media_type=media_type)
         try:
             if decrypted_path.suffix.lower() in {".jpg", ".jpeg", ".png", ".gif", ".webp"}:

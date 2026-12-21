@@ -17,6 +17,8 @@
 
     <div v-if="message.renderType === 'system'" class="flex justify-center">
       <div class="message-time-divider px-2.5 py-0.5 text-xs">
+        <button v-if="message.sourceName" class="mr-1 hover:underline" :class="{ 'privacy-blur': privacyMode }"
+          title="定位到原聊天" @click="$emit('locate')">{{ message.sourceName }} ↗</button>
         <template v-if="message.systemSegments?.length">
           <span
             v-for="(part, index) in message.systemSegments"
@@ -82,7 +84,13 @@
           :class="[message.isSent ? 'items-end' : 'items-start', { 'privacy-blur': privacyMode }]"
           @contextmenu="openMediaContextMenu($event, message, 'message')"
         >
-          <div v-if="message.isGroup && !message.isSent && message.senderDisplayName" class="message-sender-name flex min-w-0 items-center gap-2 text-[11px] mb-1" :class="message.isSent ? 'text-right' : 'text-left'">
+          <button v-if="message.sourceName" class="message-sender-name mb-1 max-w-full truncate text-xs hover:underline"
+            title="定位到原聊天" @click="$emit('locate')">
+            {{ message.sourceName }} ↗
+            <span v-if="message.isSent"> · {{ message.selfNickname }}</span>
+            <span v-else-if="message.isGroup && message.senderDisplayName"> · {{ message.senderDisplayName }}</span>
+          </button>
+          <div v-else-if="message.isGroup && !message.isSent && message.senderDisplayName" class="message-sender-name flex min-w-0 items-center gap-2 text-[11px] mb-1" :class="message.isSent ? 'text-right' : 'text-left'">
             <span class="truncate">{{ message.senderDisplayName }}</span>
             <span v-if="message.senderEnterpriseName" class="shrink-0 text-[#ff8000]">@{{ message.senderEnterpriseName }}</span>
           </div>
@@ -114,6 +122,7 @@ import MessageContent from '~/components/chat/MessageContent.vue'
 
 export default defineComponent({
   name: 'MessageItem',
+  emits: ['locate'],
   components: { ContactProfileCard, MessageContent },
   props: {
     state: { type: Object, required: true },

@@ -1,3 +1,6 @@
+import heapq
+from itertools import islice
+from contextlib import ExitStack, closing
 import os
 import re
 import sqlite3
@@ -12,6 +15,7 @@ from typing import Any, Optional
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
 from ..account_identity import (
     canonical_account_name,
     is_internal_account_directory_name,
@@ -60,6 +64,8 @@ from ..chat_helpers import (
     _normalize_xml_url,
     _parse_app_message,
     _parse_location_message,
+    _CARD_TYPES,
+    _parse_contact_card,
     _parse_system_message_content,
     _parse_pat_message,
     _pick_display_name,
@@ -74,7 +80,7 @@ from ..chat_helpers import (
     _split_group_sender_prefix,
     _to_char_token_text,
 )
-from ..media_helpers import _resolve_account_db_storage_dir, _try_find_decrypted_resource
+from ..media_helpers import APP_EMOJI_TYPE, _remember_app_emoji, _resolve_account_db_storage_dir, _try_find_decrypted_resource
 from ..app_paths import get_output_dir
 from ..database_filters import list_countable_database_names
 from ..key_store import remove_account_family_keys_from_store
@@ -1463,10 +1469,17 @@ def _append_full_messages_from_rows(
         location_poiname = ""
         location_label = ""
 
-        if local_type == 10000:
+        if local_type in _CARD_TYPES:
+            card = _parse_contact_card(local_type, raw_text)
+            content_text = card["summary"]
+            title = card["name"]
+        elif (local_type & 0xFFFFFFFF) == 11000:
+            render_type = "system"
+            content_text = _parse_system_message_content(raw_text) if raw_text else "[系统消息 · 本地无正文]"
+        elif local_type == 10000:
             render_type = "system"
             content_text = _parse_system_message_content(raw_text)
-        elif local_type in (49, 49 | (87 << 32)):
+        elif local_type in (49, 49 | (19 << 32), 49 | (87 << 32)):
             parsed = _parse_app_message(raw_text)
             render_type = str(parsed.get("renderType") or "text")
             content_text = str(parsed.get("content") or "")
@@ -1662,6 +1675,10 @@ def _append_full_messages_from_rows(
                     video_thumb_md5 = packed_video_token
                     video_thumb_file_id = ""
             content_text = "[视频]"
+        elif local_type == APP_EMOJI_TYPE:
+            render_type = "emoji"
+            emoji_md5 = _remember_app_emoji(account_dir, raw_text)
+            content_text = "[表情]"
         elif local_type == 47:
             render_type = "emoji"
             emoji_md5 = _extract_xml_attr(raw_text, "md5")
@@ -1722,7 +1739,7 @@ def _append_full_messages_from_rows(
                         if rt and rt != "text":
                             parsed_special = True
                             render_type = rt
-                            content_text = str(parsed.get("content") or content_text)
+                            content_text = str(parsed.get("content") or "")
                             title = str(parsed.get("title") or title)
                             url = str(parsed.get("url") or url)
                             record_item = str(parsed.get("recordItem") or record_item)
@@ -1786,6 +1803,7 @@ def _append_full_messages_from_rows(
                 "senderUsername": sender_username,
                 "isSent": bool(is_sent),
                 "renderType": render_type,
+                **({"contactCard": card} if local_type in _CARD_TYPES else {}),
                 "content": content_text,
                 "atUsernames": at_usernames,
                 "atUsers": [],
@@ -2137,6 +2155,8 @@ def _postprocess_full_messages(
 
         su = str(m.get("senderUsername") or "")
         if su:
+            if m.get("isSent"):
+                m["senderNickname"] = (sender_contact_rows.get(su) or {}).get("nick_name", "")
             m["senderEnterpriseName"] = enterprise_contacts.get(su, {}).get("enterpriseName", "")
             m["senderDisplayName"] = _resolve_sender_display_name(
                 sender_username=su,
@@ -2873,7 +2893,10 @@ def list_chat_sessions(
         except Exception as exc:
             logger.warning("[sessions] failed to read enterprise group flags: %s", exc)
 
-    contact_rows = _load_contact_rows(contact_db_path, usernames)
+    self_names = [resolve_account_self_username(account_dir), resolve_account_native_wxid(account_dir)]
+    contact_rows = _load_contact_rows(contact_db_path, usernames + self_names)
+    self_nickname = next((contact_rows[u]["nick_name"] for u in self_names
+                          if contact_rows.get(u, {}).get("nick_name")), "")
     enterprise_contacts = _load_enterprise_contact_info(contact_db_path, usernames)
     local_avatar_usernames = _query_head_image_usernames(head_image_db_path, usernames)
     trace(
@@ -2914,18 +2937,18 @@ def list_chat_sessions(
             )
             last_previews = {}
 
-    def _is_generic_location_preview(value: Any) -> bool:
+    def _needs_preview_refresh(value: Any) -> bool:
         text = re.sub(r"\s+", " ", str(value or "").strip()).strip()
         if not text:
             return False
         lowered = text.lower()
-        return lowered in {"[location]", "[位置]"} or lowered.endswith(": [location]") or lowered.endswith(": [位置]")
+        return lowered.endswith(("[location]", "[位置]", "[消息]"))
 
     if preview_mode in {"latest", "db"}:
         targets = (
             usernames
             if preview_mode == "db"
-            else [u for u in usernames if u and ((u not in last_previews) or _is_generic_location_preview(last_previews.get(u)))]
+            else [u for u in usernames if u and ((u not in last_previews) or _needs_preview_refresh(last_previews.get(u)))]
         )
         if targets:
             try:
@@ -3030,7 +3053,7 @@ def list_chat_sessions(
             and (latest_meta_ts > max(row_sort_ts, row_last_ts) or not str(last_message or "").strip())
             and not str(last_message or "").startswith("[草稿]")
         ):
-            last_message = latest_meta_preview
+            last_message = last_previews.get(username) or latest_meta_preview
 
         # 合并转发聊天记录：左侧会话列表统一显示为 [聊天记录]
         if preview_mode != "none" and not str(last_message or "").startswith("[草稿]"):
@@ -3117,6 +3140,7 @@ def list_chat_sessions(
             reason=source_fallback_reason,
         ),
         "total": len(sessions),
+        "selfNickname": self_nickname,
         "sessions": sessions,
     }
 
@@ -3337,10 +3361,17 @@ def _collect_chat_messages(
                 location_poiname = ""
                 location_label = ""
 
-                if local_type == 10000:
+                if local_type in _CARD_TYPES:
+                    card = _parse_contact_card(local_type, raw_text)
+                    content_text = card["summary"]
+                    title = card["name"]
+                elif (local_type & 0xFFFFFFFF) == 11000:
+                    render_type = "system"
+                    content_text = _parse_system_message_content(raw_text) if raw_text else "[系统消息 · 本地无正文]"
+                elif local_type == 10000:
                     render_type = "system"
                     content_text = _parse_system_message_content(raw_text)
-                elif local_type in (49, 49 | (87 << 32)):
+                elif local_type in (49, 49 | (19 << 32), 49 | (87 << 32)):
                     parsed = _parse_app_message(raw_text)
                     render_type = str(parsed.get("renderType") or "text")
                     content_text = str(parsed.get("content") or "")
@@ -3526,6 +3557,10 @@ def _collect_chat_messages(
                             video_thumb_md5 = packed_video_token
                             video_thumb_file_id = ""
                     content_text = "[视频]"
+                elif local_type == APP_EMOJI_TYPE:
+                    render_type = "emoji"
+                    emoji_md5 = _remember_app_emoji(account_dir, raw_text)
+                    content_text = "[表情]"
                 elif local_type == 47:
                     render_type = "emoji"
                     emoji_md5 = _extract_xml_attr(raw_text, "md5")
@@ -3586,7 +3621,7 @@ def _collect_chat_messages(
                                 if rt and rt != "text":
                                     parsed_special = True
                                     render_type = rt
-                                    content_text = str(parsed.get("content") or content_text)
+                                    content_text = str(parsed.get("content") or "")
                                     title = str(parsed.get("title") or title)
                                     url = str(parsed.get("url") or url)
                                     from_name = str(parsed.get("from") or from_name)
@@ -3657,6 +3692,7 @@ def _collect_chat_messages(
                         "senderUsername": sender_username,
                         "isSent": bool(is_sent),
                         "renderType": render_type,
+                        **({"contactCard": card} if local_type in _CARD_TYPES else {}),
                         "content": content_text,
                         "atUsernames": at_usernames,
                         "atUsers": [],
@@ -3735,6 +3771,142 @@ def _collect_chat_messages(
             pass
 
     return merged, has_more_any, sender_usernames, quote_usernames, pat_usernames
+
+
+class FlattenQuery(BaseModel):
+    account: str
+    usernames: list[str]
+    keyword: str = ""
+    render_type: str = "all"
+    start: Optional[int] = None
+    end: Optional[int] = None
+    cursor: Optional[tuple[int, str, str, int]] = None
+    limit: int = Field(default=100, ge=1, le=200)
+
+
+def _flatten_page_keys(db_paths, users, query):
+    # Keep only one page of keys across all shards. Never fetch bodies for discarded rows.
+    best = []
+    size = query.limit + 1
+    for path in db_paths:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            tables = {name.lower(): name for name, in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )}
+            for user in users:
+                table = _resolve_msg_table_name_by_map(tables, user)
+                if not table:
+                    continue
+                quoted = _quote_ident(table)
+                columns = {r[1].lower(): r[2].upper() for r in conn.execute(f"PRAGMA table_info({quoted})")}
+                ts = "create_time" if "INT" in columns["create_time"] else "CAST(create_time AS INTEGER)"
+                where = [f"{ts} IS NOT NULL"]
+                # Exclude unrelated high-volume rows before loading message bodies.
+                if query.render_type != "all":
+                    skip = {"text": 1, "image": 3, "voice": 34, "video": 43, "emoji": 47,
+                            "location": 48, "voip": 50, "system": 10000, "quote": 244813135921}
+                    keep = {"image", "video"} if query.render_type == "media" else {query.render_type}
+                    excluded = [str(code) for kind, code in skip.items() if kind not in keep]
+                    if "video" not in keep:
+                        excluded.append("62")
+                    where.append(f"local_type NOT IN ({','.join(excluded)})")
+                args = []
+                for op, bound in ((">=", query.start), ("<", query.end)):
+                    if bound is not None:
+                        where.append(f"{ts} {op} ?")
+                        args.append(bound)
+                if query.cursor:
+                    stamp, db, name, local_id = query.cursor
+                    # For ties, compare the constant shard/session prefix outside SQLite.
+                    if (path.name, user) == (db, name):
+                        where.append(f"({ts}, local_id) > (?, ?)")
+                        args.extend([stamp, local_id])
+                    else:
+                        op = ">=" if (path.name, user) > (db, name) else ">"
+                        where.append(f"{ts} {op} ?")
+                        args.append(stamp)
+                if len(best) == size:
+                    where.append(f"{ts} <= ?")
+                    args.append(best[-1][0])
+                rows = conn.execute(
+                    f"SELECT {ts}, local_id FROM {quoted} WHERE {' AND '.join(where)} "
+                    f"ORDER BY {ts}, local_id LIMIT ?", (*args, size)
+                )
+                keys = ((stamp, path.name, user, lid, path, table) for stamp, lid in rows)
+                best = list(islice(heapq.merge(best, keys), size))
+    return best
+
+
+@router.post("/api/chat/flatten", summary="按时间合并多个本地会话")
+def flatten_chat_messages(request: Request, query: FlattenQuery):
+    users = sorted({u.strip() for u in query.usernames if u.strip()})
+    if not users or (query.start is not None and query.end is not None and query.start >= query.end):
+        raise HTTPException(400, "请选择会话并检查时间范围")
+    root = _resolve_account_dir(query.account)
+    paths = list(_iter_message_db_paths(root))
+    if not paths:
+        raise HTTPException(404, "没有本地消息库，请先导入或同步聊天记录")
+    keys = _flatten_page_keys(paths, users, query)
+    groups = {}
+    for _, _, user, lid, path, table in keys[:query.limit]:
+        groups.setdefault((path, table, user), []).append(lid)
+    messages = {}
+    with ExitStack() as stack:
+        def open_db(path):
+            conn = stack.enter_context(closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)))
+            conn.row_factory = sqlite3.Row
+            return conn
+
+        resource = root / "message_resource.db"
+        resources = open_db(resource) if resource.exists() else None
+        databases = {}
+        for (path, table, user), ids in groups.items():
+            if path not in databases:
+                conn = open_db(path)
+                has_names = conn.execute("SELECT 1 FROM sqlite_master WHERE lower(name)='name2id'").fetchone()
+                databases[path] = conn, has_names, _resolve_message_self_rowid(conn, root)
+            conn, has_names, (my_id, self_name) = databases[path]
+            quoted = _quote_ident(table)
+            cols = {r[1].lower() for r in conn.execute(f"PRAGMA table_info({quoted})")}
+            fields = [f"m.{col}" if col in cols else f"NULL AS {col}" for col in (
+                "local_id", "server_id", "local_type", "sort_seq", "real_sender_id", "create_time",
+                "message_content", "compress_content", "packed_info_data"
+            )]
+            fields.append("m.source AS msg_source" if "source" in cols else "NULL AS msg_source")
+            join = ""
+            if has_names and "real_sender_id" in cols:
+                join = "LEFT JOIN Name2Id n ON n.rowid=m.real_sender_id"
+            fields.append("n.user_name AS sender_username" if join else "NULL AS sender_username")
+            rows = conn.execute(
+                f"SELECT {', '.join(fields)} FROM {quoted} m {join} "
+                f"WHERE m.local_id IN ({','.join('?' for _ in ids)})", ids
+            ).fetchall()
+            batch = dict(merged=[], sender_usernames=[], quote_usernames=[], pat_usernames=set(),
+                         username=user, account_dir=root)
+            _append_full_messages_from_rows(
+                **batch, rows=rows, db_path=path, table_name=table, is_group=user.endswith("@chatroom"),
+                my_rowid=my_id, self_username=self_name, resource_conn=resources,
+                resource_chat_id=_resource_lookup_chat_id(resources, user) if resources else None,
+            )
+            _postprocess_full_messages(
+                **batch, base_url=str(request.base_url).rstrip("/"), contact_db_path=root / "contact.db",
+                head_image_db_path=root / "head_image.db",
+            )
+            for msg in batch["merged"]:
+                msg["username"] = user
+                messages[path, user, msg["localId"]] = msg
+    ordered = [messages[path, user, lid] for _, _, user, lid, path, _ in keys[:query.limit]]
+    if query.render_type != "all":
+        types = {"image", "video"} if query.render_type == "media" else {query.render_type}
+        ordered = [m for m in ordered if m.get("renderType") in types]
+    keyword = query.keyword.strip().casefold()
+    if keyword:
+        ordered = [m for m in ordered if any(keyword in str(m.get(field) or "").casefold()
+                   for field in ("content", "title", "fileName", "quoteTitle", "url", "senderDisplayName"))]
+    return {
+        "messages": ordered,
+        "nextCursor": keys[query.limit - 1][:4] if len(keys) > query.limit else None,
+    }
 
 
 def _parse_message_anchor_local_id(anchor_id: str) -> tuple[str, str, int]:
@@ -4356,10 +4528,17 @@ def list_chat_messages(
                 transfer_id = ""
                 voip_type = ""
 
-                if local_type == 10000:
+                if local_type in _CARD_TYPES:
+                    card = _parse_contact_card(local_type, raw_text)
+                    content_text = card["summary"]
+                    title = card["name"]
+                elif (local_type & 0xFFFFFFFF) == 11000:
+                    render_type = "system"
+                    content_text = _parse_system_message_content(raw_text) if raw_text else "[系统消息 · 本地无正文]"
+                elif local_type == 10000:
                     render_type = "system"
                     content_text = _parse_system_message_content(raw_text)
-                elif local_type in (49, 49 | (87 << 32)):
+                elif local_type in (49, 49 | (19 << 32), 49 | (87 << 32)):
                     parsed = _parse_app_message(raw_text)
                     render_type = str(parsed.get("renderType") or "text")
                     content_text = str(parsed.get("content") or "")
@@ -4533,6 +4712,10 @@ def list_chat_messages(
                             video_thumb_md5 = packed_video_token
                             video_thumb_file_id = ""
                     content_text = "[视频]"
+                elif local_type == APP_EMOJI_TYPE:
+                    render_type = "emoji"
+                    emoji_md5 = _remember_app_emoji(account_dir, raw_text)
+                    content_text = "[表情]"
                 elif local_type == 47:
                     render_type = "emoji"
                     emoji_md5 = _extract_xml_attr(raw_text, "md5")
@@ -4586,7 +4769,7 @@ def list_chat_messages(
                                 if rt and rt != "text":
                                     parsed_special = True
                                     render_type = rt
-                                    content_text = str(parsed.get("content") or content_text)
+                                    content_text = str(parsed.get("content") or "")
                                     title = str(parsed.get("title") or title)
                                     url = str(parsed.get("url") or url)
                                     from_name = str(parsed.get("from") or from_name)
@@ -4645,6 +4828,7 @@ def list_chat_messages(
                         "senderUsername": sender_username,
                         "isSent": bool(is_sent),
                         "renderType": render_type,
+                        **({"contactCard": card} if local_type in _CARD_TYPES else {}),
                         "content": content_text,
                         "title": title,
                         "url": url,

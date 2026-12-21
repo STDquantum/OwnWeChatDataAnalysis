@@ -47,6 +47,8 @@ from .chat_helpers import (
     _lookup_resource_md5,
     _parse_app_message,
     _parse_location_message,
+    _CARD_TYPES,
+    _parse_contact_card,
     _parse_system_message_content,
     _parse_pat_message,
     _build_avatar_url,
@@ -73,6 +75,8 @@ from .chat_incremental_export import (
 )
 from .logging_config import get_logger
 from .media_helpers import (
+    APP_EMOJI_TYPE,
+    _extract_emoticon_message_md5,
     MediaPathIndex,
     _convert_silk_to_browser_audio,
     _detect_image_media_type,
@@ -4498,7 +4502,14 @@ def _parse_message_for_export(
     location_poiname = ""
     location_label = ""
 
-    if local_type == 10000:
+    if local_type in _CARD_TYPES:
+        card = _parse_contact_card(local_type, raw_text)
+        content_text = card["summary"]
+        title = card["name"]
+    elif (local_type & 0xFFFFFFFF) == 11000:
+        render_type = "system"
+        content_text = _parse_system_message_content(raw_text) if raw_text else "[系统消息 · 本地无正文]"
+    elif local_type == 10000:
         render_type = "system"
         system_display_name_resolver = None
         if resolve_display_name is not None:
@@ -4708,6 +4719,10 @@ def _parse_message_for_export(
                 video_thumb_md5 = packed_video_token
                 video_thumb_file_id = ""
         content_text = "[视频]"
+    elif local_type == APP_EMOJI_TYPE:
+        render_type = "emoji"
+        emoji_md5 = _extract_emoticon_message_md5(raw_text)
+        content_text = "[表情]"
     elif local_type == 47:
         render_type = "emoji"
         emoji_md5 = _extract_xml_attr(raw_text, "md5")
@@ -4761,7 +4776,7 @@ def _parse_message_for_export(
                     if rt and rt != "text":
                         parsed_special = True
                         render_type = rt
-                        content_text = str(parsed.get("content") or content_text)
+                        content_text = str(parsed.get("content") or "")
                         title = str(parsed.get("title") or title)
                         url = str(parsed.get("url") or url)
                         from_name = str(parsed.get("from") or from_name)

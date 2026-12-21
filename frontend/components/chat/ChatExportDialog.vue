@@ -264,7 +264,7 @@
                 <span class="chat-export-time-grid__arrow" aria-hidden="true">至</span>
                 <label>
                   <span>结束时间</span>
-                  <input v-model="exportEndLocal" type="datetime-local" />
+                  <input v-model="exportEndLocal" type="datetime-local" step="1" />
                 </label>
               </div>
             </div>

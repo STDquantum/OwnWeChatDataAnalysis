@@ -194,9 +194,57 @@ def _format_session_time(ts: Optional[int]) -> str:
         return ""
 
 
+_CARD_TYPES = {37: "好友验证", 42: "个人名片", 66: "企业微信名片"}
+_APP_BRIEFS = {
+    1: "文本", 3: "音乐", 4: "链接", 5: "文章", 6: "文件", 7: "分享", 8: "动画表情",
+    17: "应用消息", 19: "聊天记录", 24: "笔记", 33: "小程序", 36: "小程序", 51: "视频号",
+    53: "群接龙", 57: "引用消息", 62: "拍一拍", 63: "直播", 68: "链接", 74: "文件",
+    76: "音乐", 87: "群公告", 88: "直播", 92: "分享", 124: "礼物", 130: "附件",
+    2000: "转账", 2001: "红包", 2003: "红包",
+}
+
+
+def _parse_contact_card(local_type: int, text: str) -> dict[str, str]:
+    """Only expose display fields from the outer msg, never tickets or raw XML."""
+    label = _CARD_TYPES[local_type]
+    # Decoding may already have expanded XML entities in names and URLs.
+    # Match the attribute's own delimiter and tolerate embedded quotes.
+    tag = re.search(r"<msg\b(.*?)(?:/?>\s*(?:<|$))", text or "", re.I | re.S)
+    attrs = {}
+    if tag:
+        for match in re.finditer(
+            r"""(?:^|\s)([\w:.-]+)\s*=\s*(["'])(.*?)\2(?=\s+[\w:.-]+\s*=|\s*$)""",
+            tag.group(1), re.S,
+        ):
+            attrs[match[1].lower()] = match[3].strip()
+    if local_type == 37:
+        name = attrs.get("fromnickname") or attrs.get("nickname") or attrs.get("alias")
+        detail = attrs.get("content")
+    else:
+        name = attrs.get("nickname") or attrs.get("alias")
+        if local_type == 66:
+            detail = attrs.get("openimdesc")
+        elif (attrs.get("username", "").startswith("gh_") or attrs.get("brandiconurl")
+              or attrs.get("certflag") in {"8", "24"}):
+            label = "公众号名片"
+            detail = attrs.get("certinfo") or attrs.get("alias")
+        else:
+            detail = attrs.get("alias")
+    if not name and not detail and text and "<" not in text:
+        detail = text.strip()
+    name = name or ""
+    detail = detail or ""
+    summary = " ".join(part for part in (f"[{label}]", name, detail) if part)
+    return {"label": label, "name": name, "detail": detail, "summary": summary}
+
+
 def _infer_last_message_brief(msg_type: Optional[int], sub_type: Optional[int]) -> str:
     t = int(msg_type or 0)
     s = int(sub_type or 0)
+    if t >> 32:
+        return _infer_message_brief_by_local_type(t)
+    if t in (37, 66, 11000):
+        return _infer_message_brief_by_local_type(t)
 
     if t == 1:
         return "[文本]"
@@ -231,7 +279,7 @@ def _infer_last_message_brief(msg_type: Optional[int], sub_type: Optional[int]) 
             return "[红包]"
         if s == 19:
             return "[聊天记录]"
-        return "[消息]"
+        return f"[{_APP_BRIEFS.get(s, '应用消息')}]"
     if t == 10000:
         return "[系统消息]"
     return "[消息]"
@@ -239,6 +287,12 @@ def _infer_last_message_brief(msg_type: Optional[int], sub_type: Optional[int]) 
 
 def _infer_message_brief_by_local_type(local_type: Optional[int]) -> str:
     t = int(local_type or 0)
+    if t in _CARD_TYPES:
+        return f"[{_CARD_TYPES[t]}]"
+    if (t & 0xFFFFFFFF) == 11000:
+        return "[系统消息]"
+    if (t & 0xFFFFFFFF) == 49:
+        return f"[{_APP_BRIEFS.get(t >> 32, '应用消息')}]"
     if t == 1:
         return ""
     if t == 3:
@@ -255,28 +309,6 @@ def _infer_message_brief_by_local_type(local_type: Optional[int]) -> str:
         return "[通话]"
     if t == 10000:
         return "[系统消息]"
-    if t == 244813135921:
-        return "[引用消息]"
-    if t == 17179869233:
-        return "[链接]"
-    if t == 21474836529:
-        return "[文章]"
-    if t == 154618822705:
-        return "[小程序]"
-    if t == 12884901937:
-        return "[音乐]"
-    if t == 8594229559345:
-        return "[红包]"
-    if t == 81604378673:
-        return "[聊天记录]"
-    if t == 266287972401:
-        return "[拍一拍]"
-    if t == 8589934592049:
-        return "[转账]"
-    if t == 270582939697:
-        return "[直播]"
-    if t == 25769803825:
-        return "[文件]"
     return "[消息]"
 
 
@@ -1625,7 +1657,9 @@ def _parse_app_message(text: str) -> dict[str, Any]:
         t = str(refer_type or "").strip()
         quote_thumb_url = ""
         quote_voice_length = ""
-        if t == "3":
+        if t in {"37", "42", "66"}:
+            refer_content = _parse_contact_card(int(t), refer_content or "")["summary"]
+        elif t == "3":
             refer_content = "[图片]"
         elif t == "47":
             refer_content = "[表情]"
@@ -1814,7 +1848,10 @@ def _build_latest_message_preview(
         sender_prefix = str(sender_username).strip()
 
     content_text = ""
-    if local_type == 10000:
+    if local_type in _CARD_TYPES:
+        card = _parse_contact_card(local_type, raw_text)
+        content_text = card["summary"]
+    elif local_type == 10000:
         content_text = _parse_system_message_content(raw_text)
     elif local_type == 244813135921:
         parsed = _parse_app_message(raw_text)
@@ -1822,7 +1859,7 @@ def _build_latest_message_preview(
         qc = str(parsed.get("quoteContent") or "").strip()
         c0 = str(parsed.get("content") or "").strip()
         content_text = qc or c0 or qt or "[引用消息]"
-    elif local_type == 49:
+    elif local_type in (49, 49 | (19 << 32)):
         parsed = _parse_app_message(raw_text)
         rt = str(parsed.get("renderType") or "")
         content_text = str(parsed.get("content") or "")
@@ -1850,7 +1887,7 @@ def _build_latest_message_preview(
         content_text = f"[语音 {duration}秒]" if duration else "[语音]"
     elif local_type == 43 or local_type == 62:
         content_text = "[视频]"
-    elif local_type == 47:
+    elif local_type in (47, 49 | (8 << 32)):
         content_text = "[动画表情]"
     elif local_type == 48:
         parsed = _parse_location_message(raw_text)
@@ -2791,10 +2828,17 @@ def _row_to_search_hit(
     location_poiname = ""
     location_label = ""
 
-    if local_type == 10000:
+    if local_type in _CARD_TYPES:
+        card = _parse_contact_card(local_type, raw_text)
+        content_text = card["summary"]
+        title = card["name"]
+    elif (local_type & 0xFFFFFFFF) == 11000:
+        render_type = "system"
+        content_text = _parse_system_message_content(raw_text) if raw_text else "[系统消息 · 本地无正文]"
+    elif local_type == 10000:
         render_type = "system"
         content_text = _parse_system_message_content(raw_text)
-    elif local_type == 49:
+    elif local_type in (49, 49 | (19 << 32)):
         parsed = _parse_app_message(raw_text)
         render_type = str(parsed.get("renderType") or "text")
         content_text = str(parsed.get("content") or "")
@@ -2843,7 +2887,7 @@ def _row_to_search_hit(
     elif local_type == 43 or local_type == 62:
         render_type = "video"
         content_text = "[视频]"
-    elif local_type == 47:
+    elif local_type in (47, 49 | (8 << 32)):
         render_type = "emoji"
         content_text = "[表情]"
     elif local_type == 48:
@@ -2884,7 +2928,7 @@ def _row_to_search_hit(
                     rt = str(parsed.get("renderType") or "")
                     if rt and rt != "text":
                         render_type = rt
-                        content_text = str(parsed.get("content") or content_text)
+                        content_text = str(parsed.get("content") or "")
                         title = str(parsed.get("title") or title)
                         url = str(parsed.get("url") or url)
                         quote_title = str(parsed.get("quoteTitle") or quote_title)
@@ -2910,9 +2954,10 @@ def _row_to_search_hit(
                             )
                             if not content_text:
                                 content_text = transfer_status or "转账"
-                t = _extract_xml_tag_text(content_text, "title")
-                d = _extract_xml_tag_text(content_text, "des")
-                content_text = t or d or _infer_message_brief_by_local_type(local_type)
+                if render_type == "text":
+                    t = _extract_xml_tag_text(content_text, "title")
+                    d = _extract_xml_tag_text(content_text, "des")
+                    content_text = t or d or _infer_message_brief_by_local_type(local_type)
 
     if not content_text:
         content_text = _infer_message_brief_by_local_type(local_type)

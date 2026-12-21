@@ -732,7 +732,7 @@
                 <div class="flex items-start gap-2">
                   <div class="min-w-0 flex-1">
                     <div
-                      v-if="chatHistoryModalInfo?.isChatRoom && (rec.senderDisplayName || rec.sourcename)"
+                      v-if="rec.senderDisplayName || rec.sourcename"
                       class="chat-history-modal-sender text-xs leading-none truncate mb-1"
                     >
                       {{ rec.senderDisplayName || rec.sourcename }}
