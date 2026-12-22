@@ -128,6 +128,7 @@ pro-shots/
 # Local account material, generated tests, and private investigation notes
 /tmp/
 /voice_models/
+/voice_runtimes/
 *.db
 *.db-wal
 *.db-shm

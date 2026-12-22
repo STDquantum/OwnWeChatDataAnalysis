@@ -33,7 +33,14 @@ from .sqlite_wal import _checksum, merge_wal_snapshot
 
 _ACCOUNT_SUFFIX_RE = re.compile(r"_[0-9a-f]{4}$")
 _MESSAGE_DB_RE = re.compile(r"^(message|biz_message)_\d+\.db$")
+_MEDIA_DB_RE = re.compile(r"^media_\d+\.db$")
 PAGE = crypto.PAGE
+
+
+def _is_chat_source(name: str) -> bool:
+    # VoiceInfo lives in media shards. Only message shards have Msg_* tables.
+    return (name in ("session.db", "contact.db")
+            or bool(_MESSAGE_DB_RE.match(name) or _MEDIA_DB_RE.match(name)))
 
 
 def canonical_account(name: str) -> str:
@@ -296,7 +303,7 @@ class RealtimeEngine:
             if db.name.endswith("-wal"):
                 continue
             # Contact remarks can change without a new message or session update.
-            if db.name not in ("session.db", "contact.db", "sns.db") and not _MESSAGE_DB_RE.match(db.name):
+            if db.name != "sns.db" and not _is_chat_source(db.name):
                 continue
             rel = db.relative_to(self.storage)
             plain = self.decrypted_dir / f"{db.stem}.db"
@@ -322,7 +329,7 @@ class RealtimeEngine:
             if only:
                 tailers = [t for t in tailers if t.source.name in only]
             if chat_only:
-                tailers = [t for t in tailers if t.source.name in ("session.db", "contact.db") or _MESSAGE_DB_RE.match(t.source.name)]
+                tailers = [t for t in tailers if _is_chat_source(t.source.name)]
             changed = False
             contacts_changed = False
             errors = []

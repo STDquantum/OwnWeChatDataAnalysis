@@ -277,6 +277,30 @@ def test_sse_stream_delivers_a_message_to_subscriber(tmp_path):
         assert json.loads(lines[1].removeprefix('data:').strip())==event
     finally: stream.close()
 
+@pytest.mark.parametrize("chat_only", [True, False])
+def test_voice_shards_sync_without_message_scan(tmp_path, monkeypatch, chat_only):
+    output = tmp_path / 'decoded'
+    output.mkdir()
+    engine = rt.RealtimeEngine(tmp_path, output, b'k' * 32)
+    source = engine.storage / 'message'
+    source.mkdir(parents=True)
+    expected = {'message_0.db', 'media_0.db', 'media_12.db'}
+    for name in expected | {'media_path_index.db'}:
+        (source / name).touch()
+    synced, scanned = [], []
+
+    def sync(tailer):
+        synced.append(tailer.source.name)
+        tailer.plain.touch()
+        return True
+
+    monkeypatch.setattr(rt.WalTailer, 'sync', sync)
+    monkeypatch.setattr(engine, '_collect_new', lambda path, users: scanned.append(path.name) or [])
+    engine.poll(chat_only=chat_only)
+    assert set(synced) == expected
+    assert scanned == ['message_0.db']
+
+
 def test_contact_only_change_notifies_chat(tmp_path, monkeypatch):
     from types import SimpleNamespace
     engine = rt.RealtimeEngine(tmp_path, tmp_path, b'k' * 32)
