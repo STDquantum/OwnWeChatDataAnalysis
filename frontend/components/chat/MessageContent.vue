@@ -13,6 +13,7 @@
                   </div>
                   <LinkCard
                     v-else-if="message.renderType === 'link'"
+                    :shared-at="message.fullTime"
                     :href="message.url"
                     :heading="message.title || message.content"
                     :abstract="message.content"

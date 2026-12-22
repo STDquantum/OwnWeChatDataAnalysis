@@ -2,7 +2,7 @@
 import { defineComponent, h, ref, watch } from 'vue'
 import miniProgramIconUrl from '~/assets/images/wechat/mini-program.svg'
 
-const finderLogoUrl = '/assets/images/wechat/channels-logo.svg'
+import FinderCard from './FinderCard.vue'
 const lazyRemoteImageAttrs = {
   loading: 'lazy',
   decoding: 'async',
@@ -12,6 +12,7 @@ const lazyRemoteImageAttrs = {
 export default defineComponent({
   name: 'LinkCard',
   props: {
+    sharedAt: { type: String, default: '' },
     href: { type: String, default: '' },
     heading: { type: String, default: '' },
     abstract: { type: String, default: '' },
@@ -98,6 +99,13 @@ export default defineComponent({
         fromAvatarImgError.value = true
       }
 
+      if (isFinder) {
+        return h(FinderCard, {
+          preview: props.preview, author: props.from, heading: props.heading,
+          description: props.abstract, sharedAt: props.sharedAt, isSent: props.isSent
+        })
+      }
+
       if (isCoverVariant) {
         const fromRow = h('div', { class: 'wechat-link-cover-from' }, [
           h('div', { class: 'wechat-link-cover-from-avatar', style: fromAvatarStyle, 'aria-hidden': 'true' }, [
@@ -160,71 +168,6 @@ export default defineComponent({
               : fromRow,
             h('div', { class: 'wechat-link-cover-title' }, props.heading || href)
           ].filter(Boolean)
-        )
-      }
-
-      if (isFinder) {
-        return h(
-          Tag,
-          {
-            ...(canNavigate ? { href, target: '_blank', rel: 'noreferrer' } : { role: 'group', 'aria-disabled': 'true' }),
-            class: [
-              'wechat-link-card-finder',
-              !canNavigate ? 'wechat-link-card--disabled' : '',
-              'wechat-special-card',
-              'msg-radius',
-              props.isSent ? 'wechat-special-sent-side' : ''
-            ].filter(Boolean).join(' '),
-            style: {
-              width: '135px',
-              minWidth: '135px',
-              maxWidth: '135px',
-              display: 'flex',
-              flexDirection: 'column',
-              boxSizing: 'border-box',
-              flex: '0 0 auto',
-              border: 'none',
-              boxShadow: 'none',
-              textDecoration: 'none',
-              outline: 'none'
-            }
-          },
-          [
-            h('div', { class: ['wechat-link-finder-cover', !showPreview ? 'wechat-link-finder-cover--empty' : ''].filter(Boolean).join(' ') }, [
-              showPreview
-                ? h('img', {
-                    ...lazyRemoteImageAttrs,
-                    src: props.preview,
-                    alt: props.heading || '视频号封面',
-                    class: 'wechat-link-finder-cover-img',
-                    referrerpolicy: 'no-referrer',
-                    onError: onPreviewError
-                  })
-                : h('div', { class: 'wechat-link-finder-cover-placeholder', 'aria-hidden': 'true' }, [
-                    h('svg', { viewBox: '0 0 24 24', fill: 'currentColor' }, [
-                      h('path', { d: 'M8 5v14l11-7z' })
-                    ])
-                  ]),
-              h('div', { class: 'wechat-link-finder-cover-shade', 'aria-hidden': 'true' }),
-              h('div', { class: 'wechat-link-finder-play', 'aria-hidden': 'true' }, [
-                h('svg', { viewBox: '0 0 24 24', fill: 'currentColor' }, [
-                  h('path', { d: 'M8 5v14l11-7z' })
-                ])
-              ]),
-              h('div', { class: 'wechat-link-finder-meta' }, [
-                h('div', { class: 'wechat-link-finder-author' }, [
-                  h('div', { class: 'wechat-link-finder-author-avatar', 'aria-hidden': 'true' }, [
-                    h('img', {
-                      src: finderLogoUrl,
-                      alt: '',
-                      class: 'wechat-link-finder-author-avatar-img'
-                    })
-                  ]),
-                  h('div', { class: 'wechat-link-finder-author-name' }, fromText || '视频号')
-                ])
-              ])
-            ])
-          ]
         )
       }
 

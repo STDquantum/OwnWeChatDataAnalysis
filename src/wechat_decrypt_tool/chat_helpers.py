@@ -1140,6 +1140,18 @@ def _extract_refermsg_content(refer_block: str) -> str:
     return _extract_xml_tag_text(refer_block, "content")
 
 
+def _summarize_finder_quote(text: str) -> str:
+    feed = _extract_xml_tag_text(text, "finderFeed")
+    for source, tag in (
+        (feed, "desc"), (text, "finderdesc"), (text, "des"), (text, "title"),
+        (feed, "nickname"), (text, "findernickname"), (text, "finder_nickname"),
+    ):
+        value = _extract_xml_tag_text(source, tag)
+        if value and "不支持展示" not in value and not value.startswith("<") and value != "[视频号]":
+            return f"[视频号] {value}"
+    return "[视频号]"
+
+
 def _summarize_nested_quote_content(raw_content: str) -> str:
     candidate = str(raw_content or "").strip()
     if not candidate:
@@ -1655,6 +1667,8 @@ def _parse_app_message(text: str) -> dict[str, Any]:
                     refer_content = rest
 
         t = str(refer_type or "").strip()
+        if t != "1" and re.search(r"&lt;(?:\?xml|msg\b|appmsg\b)", refer_content, re.I):
+            refer_content = html.unescape(refer_content)
         quote_thumb_url = ""
         quote_voice_length = ""
         if t in {"37", "42", "66"}:
@@ -1678,6 +1692,10 @@ def _parse_app_message(text: str) -> dict[str, Any]:
             except Exception:
                 quote_voice_length = ""
             refer_content = "[语音]"
+        elif t == "51" or (
+            t != "1" and "<appmsg" in refer_content.lower() and _extract_appmsg_type(refer_content) == 51
+        ):
+            refer_content = _summarize_finder_quote(refer_content)
         elif t == "57":
             summarized = _summarize_nested_quote_content(str(refer_content or ""))
             if summarized:
@@ -1687,7 +1705,7 @@ def _parse_app_message(text: str) -> dict[str, Any]:
         elif t in {"49", "5", "68"}:
             raw_link_content = str(refer_content or "").strip()
             summarized = _summarize_nested_quote_content(raw_link_content)
-            link_text = str(summarized or raw_link_content).strip()
+            link_text = summarized.strip()
             quote_thumb_url = _extract_nested_quote_thumb_url(raw_link_content)
 
             if link_text.startswith("wxid_"):
@@ -1701,6 +1719,9 @@ def _parse_app_message(text: str) -> dict[str, Any]:
                         quote_thumb_url = _extract_nested_quote_thumb_url(maybe_rest)
 
             refer_content = f"[链接] {link_text}".strip() if link_text else "[链接]"
+        elif t != "1" and re.match(r"^(?:wxid_[^:]+:\s*)?<(?:\?xml|msg\b|appmsg\b)", refer_content, re.I):
+            summary = _summarize_nested_quote_content(refer_content)
+            refer_content = summary if summary and summary != refer_content else "[引用消息]"
 
         return {
             "renderType": "quote",

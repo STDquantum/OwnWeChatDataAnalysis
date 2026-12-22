@@ -138,6 +138,41 @@ class TestParseAppMessage(unittest.TestCase):
         self.assertEqual(parsed.get("linkType"), "official_article")
         self.assertEqual(parsed.get("linkStyle"), "cover")
 
+    def test_finder_quote_hides_xml_and_upgrade_prompt(self):
+        for kind, fields, expected in (
+            ("51", "<desc><![CDATA[舞台谢幕]]></desc><nickname>小林</nickname>", "[视频号] 舞台谢幕"),
+            ("49", "<nickname>小林</nickname>", "[视频号] 小林"),
+            ("51", "", "[视频号]"),
+        ):
+            with self.subTest(kind=kind, fields=fields):
+                xml = (
+                    '<msg><appmsg><title>wwwww</title><type>57</type><refermsg>'
+                    f'<type>{kind}</type><displayname>同学</displayname>'
+                    '<content><![CDATA[<?xml version="1.0"?><msg><appmsg appid="">'
+                    '<title>当前微信版本不支持展示该内容，请升级。</title><type>51</type>'
+                    f'<finderFeed>{fields}</finderFeed></appmsg></msg>]]></content>'
+                    '</refermsg></appmsg></msg>'
+                )
+                parsed = _parse_app_message(xml)
+                self.assertEqual(parsed["content"], "wwwww")
+                self.assertEqual(parsed["quoteTitle"], "同学")
+                self.assertEqual(parsed["quoteContent"], expected)
+
+    def test_quote_escaped_finder_and_unknown_xml(self):
+        for kind, content, expected in (
+            ("49", "&lt;appmsg&gt;&lt;type&gt;51&lt;/type&gt;&lt;/appmsg&gt;", "[视频号]"),
+            ("49", "<msg><appmsg/></msg>", "[链接]"),
+            ("99", "<msg><unknown/></msg>", "[引用消息]"),
+            ("1", "<appmsg><type>51</type></appmsg>", "<appmsg><type>51</type></appmsg>"),
+        ):
+            with self.subTest(kind=kind, content=content):
+                xml = (
+                    '<msg><appmsg><title>回复</title><type>57</type><refermsg>'
+                    f'<type>{kind}</type><content>{content}</content>'
+                    '</refermsg></appmsg></msg>'
+                )
+                self.assertEqual(_parse_app_message(xml)["quoteContent"], expected)
+
     def test_finder_type_51_uses_nested_desc_and_cover(self):
         raw_text = (
             '<msg><appmsg appid="" sdkver="0">'
