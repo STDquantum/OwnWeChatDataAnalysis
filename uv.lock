@@ -2115,7 +2115,7 @@ wheels = [
 
 [[package]]
 name = "wechat-decrypt-tool"
-version = "2.10.1"
+version = "1.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiofiles" },

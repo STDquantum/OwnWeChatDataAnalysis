@@ -1,0 +1,207 @@
+name: Release desktop
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "24"
+  PYTHON_VERSION: "3.11"
+  UV_VERSION: "0.8.13"
+  UV_FROZEN: "1"
+  # These are unsigned convenience builds; never discover signing identities.
+  CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+jobs:
+  build-windows:
+    name: Build Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out the release tag
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            desktop/package-lock.json
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Validate tag and apply package version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release tags must be stable semantic versions such as v1.0.0; got '$tag'."
+            exit 1
+          fi
+          version="${tag#v}"
+          echo "PACKAGE_VERSION=$version" >> "$GITHUB_ENV"
+          npm --prefix desktop version "$version" --no-git-tag-version --ignore-scripts --allow-same-version
+          node tools/set-release-version.cjs "$version"
+
+      - name: Install locked dependencies
+        run: |
+          npm --prefix frontend ci --no-audit --no-fund
+          npm --prefix desktop ci --no-audit --no-fund
+
+      - name: Build and package Windows installer
+        run: npm --prefix desktop run dist:win
+
+      - name: Stage Windows release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          cp "desktop/dist/WeChatDataAnalysis-${PACKAGE_VERSION}-Setup.exe" release-assets/
+          cd release-assets
+          sha256sum ./*.exe > SHA256SUMS-windows.txt
+          cat SHA256SUMS-windows.txt
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-x64-release-assets
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 2
+
+  build-macos:
+    name: Build macOS arm64
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Check out the release tag
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            desktop/package-lock.json
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Validate tag and apply package version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release tags must be stable semantic versions such as v1.0.0; got '$tag'."
+            exit 1
+          fi
+          version="${tag#v}"
+          echo "PACKAGE_VERSION=$version" >> "$GITHUB_ENV"
+          npm --prefix desktop version "$version" --no-git-tag-version --ignore-scripts --allow-same-version
+          node tools/set-release-version.cjs "$version"
+
+      - name: Install locked dependencies
+        run: |
+          npm --prefix frontend ci --no-audit --no-fund
+          npm --prefix desktop ci --no-audit --no-fund
+
+      - name: Build and package macOS app
+        run: npm --prefix desktop run dist:mac:arm64
+
+      - name: Stage macOS release assets
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          cp "desktop/dist/WeChatDataAnalysis-${PACKAGE_VERSION}-mac-arm64.dmg" release-assets/
+          cp "desktop/dist/WeChatDataAnalysis-${PACKAGE_VERSION}-mac-arm64.zip" release-assets/
+          cd release-assets
+          shasum -a 256 ./*.dmg ./*.zip > SHA256SUMS-macos.txt
+          cat SHA256SUMS-macos.txt
+
+      - name: Upload macOS package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-arm64-release-assets
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 2
+
+  publish:
+    name: Publish GitHub Release
+    needs:
+      - build-windows
+      - build-macos
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download Windows package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-x64-release-assets
+          path: release-assets
+
+      - name: Download macOS package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-arm64-release-assets
+          path: release-assets
+
+      - name: Validate release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          test -s "release-assets/WeChatDataAnalysis-${version}-Setup.exe"
+          test -s "release-assets/WeChatDataAnalysis-${version}-mac-arm64.dmg"
+          test -s "release-assets/WeChatDataAnalysis-${version}-mac-arm64.zip"
+          test -s release-assets/SHA256SUMS-windows.txt
+          test -s release-assets/SHA256SUMS-macos.txt
+          ls -lh release-assets
+
+      - name: Create or update release and upload assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" release-assets/* --clobber
+            if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == "true" ]]; then
+              gh release edit "$tag" --draft=false
+            fi
+          else
+            gh release create "$tag" release-assets/* --verify-tag --title "$tag" --generate-notes
+          fi

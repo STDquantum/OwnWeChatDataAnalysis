@@ -6,5 +6,5 @@ import os
 os.environ.setdefault("WCE_FREE_BACKEND", "1")
 os.environ.setdefault("WCE_FREE_DECRYPT", "1")
 
-__version__ = "2.10.1"
+__version__ = "1.0.0"
 __author__ = "WeChat Decrypt Tool"

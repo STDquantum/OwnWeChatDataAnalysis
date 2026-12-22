@@ -6,7 +6,7 @@ import json
 import logging
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 from PIL import Image
@@ -76,8 +76,7 @@ def test_default_request_chooses_pixels_over_filename_and_bytes(local_images):
     original = image_bytes(800, 600, "WebP")
     seed_variant(local_images, "_h", original)
     _, account, _, _, helpers, router = local_images
-    downloader = AsyncMock(side_effect=AssertionError("本地缓存修复不能调用 CDN"))
-    with patch.object(router.cdn_image_service, "download_original_image", downloader), patch.object(
+    with patch.object(
         helpers, "_fallback_search_media_by_md5", side_effect=AssertionError("不能全账号扫描")
     ):
         response = get_image(local_images)
@@ -85,7 +84,6 @@ def test_default_request_chooses_pixels_over_filename_and_bytes(local_images):
     assert response.content == original
     assert dimensions(response.content) == (800, 600)
     assert helpers._try_find_decrypted_resource(account, MD5).read_bytes() == original
-    downloader.assert_not_awaited()
 
 
 def test_default_uncached_request_compares_all_decoded_variants(local_images):

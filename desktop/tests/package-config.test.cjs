@@ -9,6 +9,56 @@ const desktopRoot = path.resolve(__dirname, "..");
 const repoRoot = path.resolve(desktopRoot, "..");
 const packageJson = JSON.parse(fs.readFileSync(path.join(desktopRoot, "package.json"), "utf8"));
 
+test("project version fields are synchronized at 1.0.0", () => {
+  const read = (...parts) => fs.readFileSync(path.join(repoRoot, ...parts), "utf8");
+  const lockfile = JSON.parse(read("desktop", "package-lock.json"));
+  const pyproject = read("pyproject.toml");
+  const pythonPackage = read("src", "wechat_decrypt_tool", "__init__.py");
+  const uvLock = read("uv.lock");
+  const field = (text, pattern) => {
+    const match = text.match(pattern);
+    assert.ok(match, `missing version field: ${pattern}`);
+    return match[1];
+  };
+  assert.deepEqual(
+    [
+      packageJson.version,
+      lockfile.version,
+      lockfile.packages[""].version,
+      field(pyproject, /^\[project\][\s\S]*?^version = "([^"]+)"/m),
+      field(pythonPackage, /^__version__ = "([^"]+)"/m),
+      field(uvLock, /^\[\[package\]\]\r?\nname = "wechat-decrypt-tool"\r?\nversion = "([^"]+)"/m),
+    ],
+    Array(6).fill("1.0.0")
+  );
+});
+
+test("release version helper changes only the project version fields", () => {
+  const { renderVersionUpdates, validateVersion } = require("../../tools/set-release-version.cjs");
+  const read = (...parts) => fs.readFileSync(path.join(repoRoot, ...parts), "utf8");
+  const before = {
+    pyproject: read("pyproject.toml"),
+    pythonPackage: read("src", "wechat_decrypt_tool", "__init__.py"),
+    uvLock: read("uv.lock"),
+  };
+  const after = renderVersionUpdates(before, "2.3.4");
+  assert.equal(after.pyproject, before.pyproject.replace(/^version = "1.0.0"$/m, 'version = "2.3.4"'));
+  assert.equal(
+    after.pythonPackage,
+    before.pythonPackage.replace(/^__version__ = "1.0.0"$/m, '__version__ = "2.3.4"')
+  );
+  assert.equal(
+    after.uvLock,
+    before.uvLock.replace(
+      /(name = "wechat-decrypt-tool"\r?\n)version = "1.0.0"/,
+      (_, name) => `${name}version = "2.3.4"`
+    )
+  );
+  assert.match(after.uvLock, /name = "torch"\r?\nversion = "2\.9\.1"/);
+  assert.throws(() => validateVersion("v2.3.4"), /stable semantic version/);
+  assert.throws(() => validateVersion("2.3"), /stable semantic version/);
+});
+
 test("desktop package excludes the retired Koffi/WCDB sidecar runtime and updater", () => {
   assert.equal(packageJson.dependencies.koffi, undefined);
   assert.equal(packageJson.dependencies["electron-updater"], undefined);
