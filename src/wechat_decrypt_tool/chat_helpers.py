@@ -1301,7 +1301,8 @@ def _extract_sender_from_group_xml(xml_text: str) -> str:
 def _parse_pat_message(text: str, contact_rows: dict[str, sqlite3.Row]) -> str:
     template = _extract_xml_tag_text(text, "template")
     if not template:
-        return "[拍一拍]"
+        # Some type-62 messages only carry the rendered text in the title.
+        return _extract_xml_tag_text(text, "title").strip() or "[拍一拍]"
     wxids = list({m.group(1) for m in re.finditer(r"\$\{([^}]+)\}", template) if m.group(1)})
     rendered = template
     for wxid in wxids:

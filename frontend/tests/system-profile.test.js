@@ -3,6 +3,20 @@ import { expect, it } from 'vitest'
 import { createMessageNormalizer } from '~/lib/chat/message-normalizer'
 import MessageItem from '~/components/chat/MessageItem.vue'
 
+it.each([false, true])('renders pat emoji with segmented=%s', (segmented) => {
+  const suffix = '[烟花][炸弹][爆竹][庆祝]🎉[未知]'
+  const message = { id: '2', renderType: 'system', content: '我拍了拍小明' + suffix }
+  if (segmented) message.systemSegments = [{ text: '我拍了拍' }, { text: '小明', username: 'wxid_a' }, { text: suffix }]
+  const wrapper = mount(MessageItem, {
+    props: { message, state: { privacyMode: false, highlightMessageId: '', highlightServerIdStr: '' } },
+    global: { directives: { chatLazySrc: () => {}, chatMediaPerf: () => {} } }
+  })
+  expect(wrapper.get('img').attributes('src')).toBe('/wxemoji/new/Fireworks.png')
+  expect(wrapper.findAll('img').map(img => img.attributes('alt'))).toEqual(['[烟花]', '[炸弹]', '[爆竹]', '[庆祝]'])
+  expect(wrapper.text()).toBe('我拍了拍小明🎉[未知]')
+  wrapper.unmount()
+})
+
 it.each([false, true])('binds IDs to individual names with privacyMode=%s', async (privacyMode) => {
   const message = {
     id: '1', renderType: 'system', content: '同名邀请同名',

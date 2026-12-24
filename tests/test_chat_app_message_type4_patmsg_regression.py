@@ -6,10 +6,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from wechat_decrypt_tool.chat_helpers import _parse_app_message
+from wechat_decrypt_tool.chat_helpers import _parse_app_message, _parse_pat_message
 
 
 class TestChatAppMessageType4PatMsgRegression(unittest.TestCase):
+    def test_pat_preserves_emoji_in_template_or_title(self):
+        title = "<title><![CDATA[我拍了拍小明[烟花]🎉]]></title>"
+        template = "<template>我拍了拍${小明}[炸弹][庆祝]</template>"
+        for body, expected in [
+            (title + template, "我拍了拍小明[炸弹][庆祝]"),
+            (title, "我拍了拍小明[烟花]🎉"),
+            ("", "[拍一拍]"),
+        ]:
+            with self.subTest(body=body):
+                raw = f"<msg><appmsg><type>62</type>{body}</appmsg></msg>"
+                self.assertEqual(_parse_pat_message(raw, {}), expected)
+
     def test_type4_link_with_patmsg_metadata_is_not_misclassified_as_pat(self):
         raw_text = (
             "<msg>"

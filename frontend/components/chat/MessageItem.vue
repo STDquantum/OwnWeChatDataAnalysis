@@ -35,14 +35,14 @@
             @mouseleave="memberTip = null"
             @blur="memberTip = null"
             @keydown.esc="memberTip = null"
-          >{{ part.text }}</span>
+          ><SystemText :text="part.text" /></span>
           <Teleport v-if="memberTip && !privacyMode" to="body">
             <div role="tooltip" class="system-member-tip" :style="memberTip.style">
               {{ memberTip.username }}{{ memberTip.matched ? '（群成员匹配）' : '' }}
             </div>
           </Teleport>
         </template>
-        <template v-else>{{ message.content }}</template>
+        <SystemText v-else :text="message.content" />
       </div>
     </div>
 
@@ -124,11 +124,12 @@
 import { computed, defineComponent, ref, toRef, unref } from 'vue'
 import ContactProfileCard from '~/components/chat/ContactProfileCard.vue'
 import MessageContent from '~/components/chat/MessageContent.vue'
+import SystemText from '~/components/chat/SystemText.vue'
 
 export default defineComponent({
   name: 'MessageItem',
   emits: ['locate'],
-  components: { ContactProfileCard, MessageContent },
+  components: { ContactProfileCard, MessageContent, SystemText },
   props: {
     state: { type: Object, required: true },
     message: { type: Object, required: true }
