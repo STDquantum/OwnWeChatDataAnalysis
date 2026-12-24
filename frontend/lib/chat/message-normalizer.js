@@ -241,22 +241,7 @@ export const createMessageNormalizer = ({
     const emojiIsLocal = typeof normalizedEmojiUrl === 'string' && /\/api\/chat\/media\/emoji\b/i.test(normalizedEmojiUrl)
     const emojiDownloaded = !!emojiRemoteUrl && !!emojiIsLocal
 
-    const replyText = String(msg.content || '').trim()
-    let quoteContent = String(msg.quoteContent || '')
-    const trimmedQuoteContent = quoteContent.trim()
-    if (replyText && trimmedQuoteContent) {
-      if (trimmedQuoteContent === replyText) {
-        quoteContent = ''
-      } else {
-        const lines = trimmedQuoteContent.split(/\r?\n/).map((item) => item.trim())
-        if (lines.length && (lines[0] === replyText || lines[0] === replyText.split(/\r?\n/)[0]?.trim())) {
-          quoteContent = trimmedQuoteContent.split(/\r?\n/).slice(1).join('\n').trim()
-        } else if (trimmedQuoteContent.startsWith(replyText)) {
-          quoteContent = trimmedQuoteContent.slice(replyText.length).trim()
-        }
-      }
-    }
-
+    const quoteContent = String(msg.quoteContent || '')
     const quoteServerIdStr = String(msg.quoteServerId || '').trim()
     const quoteTypeStr = String(msg.quoteType || '').trim()
     const quoteVoiceUrl = quoteServerIdStr

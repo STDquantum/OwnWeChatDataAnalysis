@@ -29,6 +29,7 @@ from ..logging_config import get_logger
 from ..source_fallback import build_source_fallback_meta, normalize_data_source
 from ..media_helpers import _read_and_maybe_decrypt_media, _resolve_account_wxid_dir
 from ..path_fix import PathFixRoute
+from ..wechat_image_proxy import proxy_wechat_image
 from ..perf_trace import create_perf_trace
 from .. import sns_media as _sns_media
 
@@ -2781,41 +2782,9 @@ async def get_sns_media(
 
 
 @router.get("/api/sns/article_thumb", summary="提取公众号文章封面图")
-async def proxy_article_thumb(url: str):
-    u = str(url or "").strip()
-    if not u.startswith("http"):
-        raise HTTPException(status_code=400, detail="Invalid URL")
+async def proxy_article_thumb(url: str) -> Response:
+    return await proxy_wechat_image(url, article=True)
 
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-            resp = await client.get(u, headers=headers)
-            resp.raise_for_status()
-            html_text = resp.text
-
-            match = re.search(r'["\'](https?://[^"\']*?mmbiz_[a-zA-Z]+[^"\']*?)["\']', html_text)
-
-            if not match:
-                raise HTTPException(status_code=404, detail="未在 HTML 中找到图片 URL")
-
-            img_url = match.group(1)
-            img_url = html.unescape(img_url).replace("&amp;", "&")
-
-            img_resp = await client.get(img_url, headers=headers)
-            img_resp.raise_for_status()
-
-            return Response(
-                content=img_resp.content,
-                media_type=img_resp.headers.get("Content-Type", "image/jpeg")
-            )
-
-    except Exception as e:
-        logger.warning(
-            "[sns] article thumbnail failed urlIdentity=%s errorType=%s",
-            _sns_media_value_hash(u),
-            type(e).__name__,
-        )
-        raise HTTPException(status_code=404, detail="无法获取文章封面")
 
 
 @router.get("/api/sns/video_remote", summary="获取朋友圈远程视频/实况（下载解密优先）")

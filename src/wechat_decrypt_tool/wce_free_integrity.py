@@ -140,17 +140,115 @@ def page_fragment_js(export_id: str, arc_js: str, page_no: int, fragment_html: s
     payload = {"page": int(page_no), "src": str(arc_js or ""), "fragmentLength": len(fragment)}
     escaped = json.dumps(fragment, ensure_ascii=False).replace("</", "<\\/")
     return (
-        "<script>window.__WCE_PAGE__=" + json.dumps(payload, separators=(",", ":")) + ";"
+        "window.__WCE_PAGE__=" + json.dumps(payload, separators=(",", ":")) + ";"
         "window.__WCE_PAGE_LOADED__=" + str(int(page_no)) + ";"
-        "window.__WCE_FRAGMENT__=" + escaped + ";</script>\n"
+        "window.__WCE_FRAGMENT__=" + escaped + ";\n"
     )
 
 
+_QUOTE_NAVIGATION = r"""
+;(function () {
+  const list = document.getElementById('wceMessageList')
+  if (!list) return
+  const container = document.getElementById('messageContainer')
+  const pager = document.getElementById('wcePager')
+  const loadButton = document.getElementById('wceLoadPrevBtn')
+  const meta = JSON.parse(document.getElementById('wcePageMeta')?.textContent || '{}')
+  let first = meta.initialPage || 1
+  let busy = false
+  let timer
+  const history = []
+  const notice = document.createElement('div')
+  notice.className = 'wce-quote-notice'
+  notice.setAttribute('role', 'status')
+  const back = document.createElement('button')
+  back.className = 'wce-quote-back'
+  back.textContent = '返回引用处'
+  back.hidden = notice.hidden = true
+  document.body.append(notice, back)
+  function report(text) {
+    clearTimeout(timer)
+    notice.textContent = text
+    notice.hidden = !text
+    timer = setTimeout(() => { notice.hidden = true }, 2500)
+  }
+  function reveal(node) {
+    node.scrollIntoView({block: 'center'})
+    node.animate([{backgroundColor: '#b5f1c6'}, {backgroundColor: 'transparent'}], 2000)
+  }
+  back.onclick = () => {
+    reveal(history.pop())
+    back.hidden = !history.length
+  }
+  // file:// 不支持直接 fetch 相邻文件，按导出顺序逐页加载本地 JS。
+  async function prependPage() {
+    const page = first - 1
+    const script = document.createElement('script')
+    script.src = 'pages/page-' + String(page).padStart(meta.padWidth || 4, '0') + '.js'
+    try {
+      await new Promise((resolve, reject) => {
+        script.onload = resolve
+        script.onerror = reject
+        document.head.appendChild(script)
+      })
+      if (window.__WCE_PAGE_LOADED__ !== page || typeof window.__WCE_FRAGMENT__ !== 'string') throw Error()
+      const {scrollHeight, scrollTop} = container
+      list.insertAdjacentHTML('afterbegin', window.__WCE_FRAGMENT__)
+      first = page
+      if (first === 1) pager.style.display = 'none'
+      container.scrollTop = scrollTop + container.scrollHeight - scrollHeight
+    } finally {
+      script.remove()
+      delete window.__WCE_FRAGMENT__
+      delete window.__WCE_PAGE_LOADED__
+    }
+  }
+  async function navigate(quote) {
+    if (busy) return
+    busy = loadButton.disabled = true
+    try {
+      if (!quote) return await prependPage()
+      if (!quote.dataset.quoteTarget) return report('此引用缺少原消息编号，无法定位')
+      const target = () => document.getElementById(quote.dataset.quoteTarget)
+      while (!target() && first > 1) {
+        report('正在查找原消息…')
+        await prependPage()
+      }
+      const original = target()
+      if (!original) return report('原消息不在本次导出范围内')
+      report('')
+      history.push(quote)
+      back.hidden = false
+      reveal(original)
+    } catch {
+      report('无法读取消息分页，请保留完整的导出目录')
+    } finally {
+      busy = loadButton.disabled = false
+    }
+  }
+  if (first > 1) {
+    pager.style.display = 'flex'
+    loadButton.onclick = () => navigate(null)
+  }
+  function jump(event) {
+    const quote = event.target.closest('[data-quote-target]')
+    if (!quote) return
+    event.preventDefault()
+    navigate(quote)
+  }
+  list.addEventListener('contextmenu', jump)
+  list.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && event.target.matches('[data-quote-target]')) jump(event)
+  })
+})();
+"""
+
+
 def runtime_js() -> str:
-    """原厂 runtime 由 pyd 内嵌；clean-room 只给最小占位，页面正文本身已是静态 HTML。"""
+    """离线 HTML 的聊天交互。"""
     return (
         "(function(){var el=document.getElementById('wceJsMissing');"
-        "if(el){el.style.display='none';}})();\n"
+        "if(el){el.style.display='none';}})();\n" + _QUOTE_NAVIGATION
     )
 
 
@@ -160,7 +258,7 @@ def folder_runtime_js() -> str:
     不依赖原生加密 runtime：页面正文是静态 HTML，这里只负责按公共
     `chat-sessions.js` 目录刷新左侧会话列表，并标记 folder 模式。
     """
-    return r"""
+    return _QUOTE_NAVIGATION + r"""
 (function(){
   try {
     document.documentElement.setAttribute('data-wce-folder-mode', '1')
