@@ -464,25 +464,13 @@
                         <span class="wechat-transfer-status">{{ getTransferTitle(message) }}</span>
                       </div>
                     </div>
+                    <div v-if="!privacyMode && transferDirection" class="wechat-transfer-direction">{{ transferDirection }}</div>
                     <div class="wechat-transfer-bottom">
                       <span>微信转账</span>
                     </div>
                   </div>
-                  <!-- 红包消息 - 微信风格橙色卡片 -->
-                  <div v-else-if="message.renderType === 'redPacket'" class="wechat-redpacket-card wechat-special-card msg-radius"
-                    :class="[{ 'wechat-redpacket-received': message.redPacketReceived }, message.isSent ? 'wechat-special-sent-side' : '']">
-                    <div class="wechat-redpacket-content">
-                      <img src="/assets/images/wechat/wechat-trans-icon3.png" v-if="!message.redPacketReceived" class="wechat-redpacket-icon" alt="">
-                      <img src="/assets/images/wechat/wechat-trans-icon4.png" v-else class="wechat-redpacket-icon" alt="">
-                      <div class="wechat-redpacket-info">
-                        <span class="wechat-redpacket-text">{{ getRedPacketText(message) }}</span>
-                        <span class="wechat-redpacket-status" v-if="message.redPacketReceived">已领取</span>
-                      </div>
-                    </div>
-                    <div class="wechat-redpacket-bottom">
-                      <span>微信红包</span>
-                    </div>
-                  </div>
+                  <PaymentCard v-else-if="message.renderType === 'groupCollection' || message.renderType === 'redPacket'"
+                    :message="message" :privacy-mode="!!privacyMode" />
                   <div v-else-if="message.renderType === 'location'" class="max-w-sm">
                     <ChatLocationCard :message="message" />
                   </div>
@@ -519,11 +507,13 @@
 </template>
 
 <script>
-import { defineComponent, toRef } from 'vue'
+import { computed, defineComponent, toRef } from 'vue'
+import { getTransferDirection } from '~/lib/chat/formatters'
 import wechatPcLogoUrl from '~/assets/images/wechat/WeChat-Icon-Logo.wine.svg'
 import ChatLocationCard from '~/components/ChatLocationCard.vue'
 import FileTypeIcon from '~/components/chat/FileTypeIcon.vue'
 import ImageGroupStack from '~/components/chat/ImageGroupStack.vue'
+import PaymentCard from '~/components/chat/PaymentCard.vue'
 import LinkCard from '~/components/chat/LinkCard.vue'
 import { linkifyMessageSegments, openMessageExternalUrl } from '~/lib/chat/message-links'
 
@@ -622,7 +612,7 @@ const buildMentionRanges = (message) => {
 
 export default defineComponent({
   name: 'MessageContent',
-  components: { ChatLocationCard, FileTypeIcon, ImageGroupStack, LinkCard },
+  components: { ChatLocationCard, FileTypeIcon, ImageGroupStack, LinkCard, PaymentCard },
   props: {
     state: { type: Object, required: true },
     message: { type: Object, required: true },
@@ -779,6 +769,7 @@ export default defineComponent({
     return {
       ...props.state,
       message: toRef(props, 'message'),
+      transferDirection: computed(() => getTransferDirection(props.message)),
       hideTypeFooter: toRef(props, 'hideTypeFooter'),
       isVoiceTranscriptIdle,
       isVoiceTranscriptActionState,

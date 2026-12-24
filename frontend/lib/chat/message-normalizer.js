@@ -83,6 +83,12 @@ export const createMessageNormalizer = ({
     const localMediaVersion = Number(getLocalMediaVersion?.() || 0)
     const serverIdStr = String(msg.serverIdStr || (msg.serverId != null ? String(msg.serverId) : '')).trim()
     const isSent = !!msg.isSent
+    const packetCovers = msg.renderType === 'redPacket' && msg.paymentDetails?.covers
+    const redPacketCovers = packetCovers ? Object.fromEntries(
+      Object.entries(packetCovers).map(([key, url]) => [
+        key, `${apiBase || '/api'}/chat/media/proxy_image?url=${encodeURIComponent(url)}`
+      ])
+    ) : null
     const rawSenderDisplayName = String(msg.senderDisplayName || '').trim()
     const rawSenderUsername = String(msg.senderUsername || '').trim()
     const rawSender = String(msg.sender || '').trim()
@@ -296,6 +302,7 @@ export const createMessageNormalizer = ({
       senderEnterpriseName: String(msg.senderEnterpriseName || '').trim(),
       content: msg.content || '',
       systemSegments: msg.systemSegments,
+      packetAnchor: msg.packetAnchor || '',
       contactCard: msg.contactCard || null,
       time: formatMessageTime(msg.createTime),
       fullTime: formatMessageFullTime(msg.createTime),
@@ -337,6 +344,9 @@ export const createMessageNormalizer = ({
       _quoteImageError: false,
       _quoteThumbError: false,
       amount: msg.amount || '',
+      collectionDetail: msg.collectionDetail || '',
+      paymentDetails: msg.paymentDetails || null,
+      redPacketCovers,
       coverUrl: msg.coverUrl || '',
       objectId: String(msg.objectId || '').trim(),
       objectNonceId: String(msg.objectNonceId || '').trim(),

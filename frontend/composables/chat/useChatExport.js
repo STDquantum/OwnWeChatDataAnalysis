@@ -26,6 +26,7 @@ export const useChatExport = ({ api, apiBase, contacts, selectedAccount, selecte
     { value: 'chatHistory', label: '聊天记录' },
     { value: 'transfer', label: '转账' },
     { value: 'redPacket', label: '红包' },
+    { value: 'groupCollection', label: '群收款' },
     { value: 'file', label: '文件' },
     { value: 'link', label: '链接' },
     { value: 'quote', label: '引用' },

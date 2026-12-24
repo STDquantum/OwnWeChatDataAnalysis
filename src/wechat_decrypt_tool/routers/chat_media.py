@@ -72,6 +72,7 @@ from ..media_helpers import (
     _try_strip_media_prefix,
 )
 from ..chat_helpers import (
+    _is_red_packet_cover_url,
     _decode_message_content,
     _extract_md5_from_packed_info,
     _extract_xml_attr,
@@ -1512,7 +1513,8 @@ async def proxy_image(url: str):
         raise HTTPException(status_code=400, detail="Invalid url.")
 
     host = (p.hostname or "").strip().lower()
-    if not _is_allowed_proxy_image_host(host):
+    packet_cover = _is_red_packet_cover_url(u)
+    if not packet_cover and not _is_allowed_proxy_image_host(host):
         raise HTTPException(status_code=400, detail="Unsupported url host for proxy_image.")
 
     source_url = normalize_avatar_source_url(u)
@@ -1559,6 +1561,8 @@ async def proxy_image(url: str):
             {},
         ]
 
+        if packet_cover:
+            header_variants = [{}]
         last_err: Exception | None = None
         for extra in header_variants:
             headers = dict(base_headers)
@@ -1567,8 +1571,10 @@ async def proxy_image(url: str):
                 headers["If-None-Match"] = if_none_match
             if if_modified_since:
                 headers["If-Modified-Since"] = if_modified_since
-            r = requests.get(u, headers=headers, timeout=20, stream=True)
+            r = requests.get(u, headers=headers, timeout=20, stream=True, allow_redirects=not packet_cover)
             try:
+                if packet_cover and r.is_redirect:
+                    raise ValueError("Unexpected red packet cover redirect")
                 if r.status_code == 304:
                     etag0 = str(r.headers.get("ETag") or "").strip()
                     lm0 = str(r.headers.get("Last-Modified") or "").strip()
@@ -1650,6 +1656,8 @@ async def proxy_image(url: str):
         raise HTTPException(status_code=502, detail="Proxy returned empty body.")
 
     payload, media_type, _ext = _detect_media_type_and_ext(data)
+    if packet_cover and media_type not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
+        raise HTTPException(status_code=502, detail="Invalid red packet cover.")
 
     # Prefer upstream Content-Type when it looks like an image (sniffing may fail for some formats).
     if media_type == "application/octet-stream" and ct:

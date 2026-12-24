@@ -4840,6 +4840,7 @@ def _parse_message_for_export(
         "sortSeq": row.sort_seq,
         "type": local_type,
         "renderType": render_type,
+        **({"collectionDetail": parsed["collectionDetail"]} if render_type == "groupCollection" else {}),
         "isSent": bool(is_sent),
         "senderUsername": sender_username,
         "conversationUsername": conv_username,
@@ -6087,6 +6088,7 @@ def _write_conversation_html(
         ("chatHistory", "聊天记录"),
         ("transfer", "转账"),
         ("redPacket", "红包"),
+        ("groupCollection", "群收款"),
         ("file", "文件"),
         ("link", "链接"),
         ("quote", "引用"),
@@ -7200,6 +7202,18 @@ def _write_conversation_html(
                     tw.write("                    </div>\n")
                     tw.write('                    <div class="wechat-transfer-bottom"><span>微信转账</span></div>\n')
                     tw.write("                  </div>\n")
+                elif rt == "groupCollection":
+                    sent_side_cls = " wechat-special-sent-side" if is_sent else ""
+                    cls = f"wechat-collection-card wechat-special-card msg-radius{sent_side_cls}"
+                    tw.write(f'                  <div class="{esc_attr(cls)}">\n')
+                    tw.write('                    <div class="wechat-collection-body">\n')
+                    tw.write('                      <span class="wechat-collection-icon" aria-hidden="true"></span>\n')
+                    tw.write(f'                      <div class="wechat-collection-title">{esc_text(msg.get("content") or "群收款")}')
+                    if msg.get("collectionDetail"):
+                        tw.write(f'<div class="wechat-collection-detail">{esc_text(msg["collectionDetail"])}</div>')
+                    tw.write('</div>\n                    </div>\n')
+                    tw.write('                    <div class="wechat-collection-label"><span>群收款</span></div>\n')
+                    tw.write("                  </div>\n")
                 elif rt == "redPacket":
                     received = False
                     cls_parts = ["wechat-redpacket-card", "wechat-special-card", "msg-radius"]
@@ -7585,6 +7599,7 @@ def _privacy_scrub_message(
         "file": "[文件]",
         "transfer": "[转账]",
         "redPacket": "[红包]",
+        "groupCollection": "[群收款]",
         "quote": "[引用消息]",
         "voip": "[通话]",
     }

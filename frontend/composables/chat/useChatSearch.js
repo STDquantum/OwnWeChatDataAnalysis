@@ -590,6 +590,7 @@ return buildTransientSearchTargetContact({ username: u, displayName, avatar, isG
 const searchContextBannerText = computed(() => {
 if (!searchContext.value?.active) return ''
 const kind = String(searchContext.value.kind || 'search')
+if (kind === 'packet') return '已定位到原红包'
 if (kind === 'date') {
   const label = String(searchContext.value.label || '').trim()
   return label ? `已定位到 ${label}（上下文模式）` : '已定位到指定日期（上下文模式）'
@@ -1395,6 +1396,53 @@ let anchorNavigationVersion = 0
 watch(selectedAccount, () => { ++anchorNavigationVersion }, { flush: 'sync' })
 onUnmounted(() => { ++anchorNavigationVersion })
 const anchorParams = (account, username, anchor) => ({ account, username, anchor_id: anchor, before: 35, after: 35, source: DEFAULT_CHAT_SOURCE })
+const locatePacket = async (message) => {
+  const username = selectedContact.value?.username
+  const account = selectedAccount.value
+  if (!username || !account || !message.packetAnchor || privacyMode.value) return
+  const version = ++anchorNavigationVersion
+  const previous = searchContext.value
+  const current = () => version === anchorNavigationVersion && selectedAccount.value === account &&
+    selectedContact.value?.username === username && searchContext.value === previous
+  try {
+    const response = await api.getChatMessagesAround(anchorParams(account, username, message.packetAnchor))
+    if (!current() || !allMessages.value[username]?.some(item => item.id === message.id)) return
+    const mapped = (response.messages || []).map(normalizeMessage)
+    const anchorId = response.anchorId
+    if (!mapped.some(item => item.id === anchorId && item.renderType === 'redPacket')) {
+      throw new Error('本地聊天记录中未找到对应红包')
+    }
+    const savedMessages = allMessages.value[username] || []
+    const savedMeta = messagesMeta.value[username]
+    const scrollTop = messageContainerRef.value?.scrollTop || 0
+    searchContext.value = {
+      ...createEmptySearchContext(), active: true, username, kind: 'packet', anchorId,
+      anchorIndex: response.anchorIndex, hasMoreBefore: true, hasMoreAfter: true,
+      savedMessages: previous.active ? previous.savedMessages : savedMessages,
+      savedMeta: previous.active ? previous.savedMeta : savedMeta,
+      packetReturn: { previous, savedMessages, savedMeta, scrollTop, messageId: message.id }
+    }
+    allMessages.value = { ...allMessages.value, [username]: mapped }
+    messagesMeta.value = { ...messagesMeta.value, [username]: { total: mapped.length, hasMore: false } }
+    if (await scrollToMessageId(anchorId) && version === anchorNavigationVersion) flashMessage(anchorId)
+  } catch (error) {
+    if (current()) showErrorAlert(error?.data?.detail || error?.message || '未找到对应红包')
+  }
+}
+
+const returnFromPacket = async () => {
+  const { username, packetReturn } = searchContext.value
+  if (!packetReturn || username !== selectedContact.value?.username) return
+  ++anchorNavigationVersion
+  allMessages.value = { ...allMessages.value, [username]: packetReturn.savedMessages }
+  messagesMeta.value = { ...messagesMeta.value, [username]: packetReturn.savedMeta }
+  searchContext.value = packetReturn.previous
+  await nextTick()
+  if (messageContainerRef.value) messageContainerRef.value.scrollTop = packetReturn.scrollTop
+  flashMessage(packetReturn.messageId)
+  updateJumpToBottomState()
+}
+
 const locateByAnchorId = async ({ targetUsername, anchorId, kind, label, throwOnError = false } = {}) => {
 if (!process.client) return false
 if (!selectedAccount.value) {
@@ -1598,6 +1646,7 @@ if (!anchorId) {
 }
 
 const ctxUsername = u
+const pagingContext = searchContext.value
 searchContext.value.loadingAfter = true
 try {
   const resp = await api.getChatMessagesAround({
@@ -1609,7 +1658,7 @@ try {
     source: DEFAULT_CHAT_SOURCE
   })
 
-  if (!searchContext.value?.active || String(searchContext.value.username || '').trim() !== ctxUsername) return
+  if (searchContext.value !== pagingContext || !pagingContext.active || pagingContext.username !== ctxUsername) return
 
   const raw = resp?.messages || []
   const mapped = raw.map(normalizeMessage)
@@ -1633,9 +1682,7 @@ try {
 } catch (e) {
   showErrorAlert(e?.message || '加载更多消息失败')
 } finally {
-  if (searchContext.value?.active && String(searchContext.value.username || '').trim() === ctxUsername) {
-    searchContext.value.loadingAfter = false
-  }
+  pagingContext.loadingAfter = false
 }
 }
 
@@ -1661,6 +1708,7 @@ const beforeScrollHeight = c ? c.scrollHeight : 0
 const beforeScrollTop = c ? c.scrollTop : 0
 
 const ctxUsername = u
+const pagingContext = searchContext.value
 searchContext.value.loadingBefore = true
 try {
   const resp = await api.getChatMessagesAround({
@@ -1672,7 +1720,7 @@ try {
     source: DEFAULT_CHAT_SOURCE
   })
 
-  if (!searchContext.value?.active || String(searchContext.value.username || '').trim() !== ctxUsername) return
+  if (searchContext.value !== pagingContext || !pagingContext.active || pagingContext.username !== ctxUsername) return
 
   const raw = resp?.messages || []
   const mapped = raw.map(normalizeMessage)
@@ -1703,9 +1751,7 @@ try {
 } catch (e) {
   showErrorAlert(e?.message || '加载更多消息失败')
 } finally {
-  if (searchContext.value?.active && String(searchContext.value.username || '').trim() === ctxUsername) {
-    searchContext.value.loadingBefore = false
-  }
+  pagingContext.loadingBefore = false
 }
 }
 
@@ -2030,6 +2076,31 @@ timeSidebarScrollSyncRaf = requestAnimationFrame(() => {
 const contextAutoLoadTopReady = ref(true)
 const contextAutoLoadBottomReady = ref(true)
 
+const hasOlderMessages = computed(() => searchContext.value?.active
+  ? searchContext.value.hasMoreBefore
+  : hasMoreMessages.value)
+const loadingOlderMessages = computed(() => searchContext.value?.active
+  ? searchContext.value.loadingBefore
+  : isLoadingMessages.value)
+
+const requestOlderMessages = async () => {
+  if (!selectedContact.value || !hasOlderMessages.value || loadingOlderMessages.value) return
+  if (searchContext.value?.active) {
+    if (searchContext.value.loadingAfter) return
+    contextAutoLoadTopReady.value = false
+    await loadMoreSearchContextBefore()
+  } else {
+    autoLoadReady.value = false
+    await loadMoreMessages()
+  }
+}
+
+// 已在顶部或列表不足一屏时，向上滚轮不会产生 scroll 事件。
+const onMessageWheel = (event) => {
+  if (event.ctrlKey || event.shiftKey || event.deltaY >= 0 || Math.abs(event.deltaX) > -event.deltaY) return
+  if (event.currentTarget.scrollTop <= 1) return requestOlderMessages()
+}
+
 const onMessageScrollInContextMode = async () => {
 const c = messageContainerRef.value
 if (!c) return
@@ -2042,8 +2113,7 @@ if (c.scrollTop > 160) contextAutoLoadTopReady.value = true
 if (distBottom > 160) contextAutoLoadBottomReady.value = true
 
 if (c.scrollTop <= 60 && contextAutoLoadTopReady.value && searchContext.value.hasMoreBefore && !searchContext.value.loadingBefore) {
-  contextAutoLoadTopReady.value = false
-  await loadMoreSearchContextBefore()
+  await requestOlderMessages()
   return
 }
 
@@ -2072,9 +2142,8 @@ if (c.scrollTop > 300) {
   return
 }
 
-if (c.scrollTop <= 240 && autoLoadReady.value && hasMoreMessages.value && !isLoadingMessages.value) {
-  autoLoadReady.value = false
-  await loadMoreMessages()
+if (c.scrollTop <= 240 && autoLoadReady.value) {
+  await requestOlderMessages()
 }
 }
 
@@ -2199,6 +2268,8 @@ if (c.scrollTop <= 240 && autoLoadReady.value && hasMoreMessages.value && !isLoa
     exitSearchContext,
     locateSearchHit,
     locateByAnchorId,
+    locatePacket,
+    returnFromPacket,
     locateByDate,
     jumpToConversationFirst,
     onTimeSidebarDayClick,
@@ -2212,6 +2283,10 @@ if (c.scrollTop <= 240 && autoLoadReady.value && hasMoreMessages.value && !isLoa
     onSearchPrev,
     syncTimeSidebarSelectedDateFromScroll,
     onMessageScrollInContextMode,
+    hasOlderMessages,
+    loadingOlderMessages,
+    requestOlderMessages,
+    onMessageWheel,
     onMessageScroll,
     clearSearchHistory,
     applySearchHistory,

@@ -695,6 +695,17 @@
   text-overflow: ellipsis;
 }
 
+.wechat-transfer-direction {
+  margin: 0 12px 9px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, .55);
+  color: #763c0d;
+  font-size: 13px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
 .wechat-transfer-bottom {
   height: 27px;
   display: flex;
@@ -774,6 +785,47 @@
 }
 
 /* 红包消息样式 - 微信风格 */
+.wechat-collection-card {
+  box-sizing: border-box;
+  width: 224px;
+  padding: 9px 10px 7px;
+  background: #10ae57;
+  color: rgba(255, 255, 255, .88);
+  border-radius: var(--message-radius);
+}
+
+.wechat-collection-body {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wechat-collection-icon {
+  flex: 0 0 40px;
+  height: 40px;
+  background: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='19.2' fill='none' stroke='white' stroke-width='1.2'/%3E%3Cpath fill='white' fill-rule='evenodd' d='M12 10H28V21L19.5 24.3 17 22.5 19 26.5 28 22.2V30H12ZM15 13V14.2H21V13ZM15 16V17.2H21V16Z'/%3E%3C/svg%3E");
+  opacity: .82;
+}
+
+.wechat-collection-title {
+  min-width: 0;
+  font-size: 16px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.wechat-collection-detail {
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.wechat-collection-label {
+  margin-top: 8px;
+  font-size: 11px;
+  line-height: 15px;
+  opacity: .72;
+}
+
 .wechat-redpacket-card {
   width: 210px;
   background: #fa9d3b;

@@ -1,4 +1,5 @@
 import heapq
+import html
 from itertools import islice
 from contextlib import ExitStack, closing
 import os
@@ -63,6 +64,7 @@ from ..chat_helpers import (
     _lookup_resource_md5,
     _normalize_xml_url,
     _parse_app_message,
+    _payment_chat_fields,
     _parse_location_message,
     _CARD_TYPES,
     _parse_contact_card,
@@ -315,6 +317,24 @@ def _resolve_sender_display_name(
     return display_name
 
 
+def _payment_people(message: dict[str, Any]) -> list[dict[str, Any]]:
+    return message.get("paymentDetails", {}).get("people", [])
+
+
+def _payment_usernames(messages: list[dict[str, Any]]) -> list[str]:
+    return [person["username"] for message in messages for person in _payment_people(message)]
+
+
+def _name_payment_people(message, contact_rows, group_nicknames):
+    for person in _payment_people(message):
+        person["displayName"] = _resolve_sender_display_name(
+            sender_username=person["username"],
+            sender_contact_rows=contact_rows,
+            fallback_display_names={},
+            group_nicknames=group_nicknames,
+        )
+
+
 def _resolve_system_message_display_name(
     *,
     sender_username: str,
@@ -379,6 +399,16 @@ def _participant_list_segments(text: str, contact_db_path: Path, room: str) -> l
     return parts
 
 
+def _packet_receipt_id(raw: str) -> str:
+    if "weixinhongbao/opendetail" not in raw or "领取" not in raw:
+        return ""
+    link = re.search(r"""<_wc_custom_link_\b[^>]*\bhref=["']weixin://weixinhongbao/opendetail\?([^"']+)["'][^>]*>\s*红包\s*</_wc_custom_link_>""", raw)
+    if not link:
+        return ""
+    match = re.search(r"(?:^|&)sendid=([0-9A-Za-z_-]{1,128})(?:&|$)", html.unescape(link[1]))
+    return match[1] if match else ""
+
+
 def _postprocess_special_message_content(
     *,
     contact_db_path: Optional[Path] = None,
@@ -408,6 +438,8 @@ def _postprocess_special_message_content(
             ),
         )
 
+        if _packet_receipt_id(raw) and message.get("id"):
+            message["packetAnchor"] = "packet:" + message["id"]
         if not segments and contact_db_path and raw.startswith("你通过扫描二维码加入群聊"):
             segments = _participant_list_segments(message["content"], contact_db_path, room)
         if segments:
@@ -1803,6 +1835,7 @@ def _append_full_messages_from_rows(
                 "senderUsername": sender_username,
                 "isSent": bool(is_sent),
                 "renderType": render_type,
+                **(_payment_chat_fields(parsed, username, resolved_self_username) if render_type in ("groupCollection", "redPacket", "transfer") else {}),
                 **({"contactCard": card} if local_type in _CARD_TYPES else {}),
                 "content": content_text,
                 "atUsernames": at_usernames,
@@ -2018,8 +2051,8 @@ def _postprocess_transfer_messages(merged: list[dict[str, Any]]) -> None:
             elif tid in received_transfer_ids:
                 should_mark_received = True
 
-        # 策略2：回退到金额+时间窗口匹配（24小时内同金额）
-        if not should_mark_returned and not should_mark_received and amt:
+        # 有明确交易号时，其他同金额转账的回执不能改变本笔状态。
+        if not tid and amt:
             for ret_amt, ret_ts in returned_amounts_with_time:
                 if ret_amt == amt and abs(ret_ts - ts) <= 86400:
                     should_mark_returned = True
@@ -2120,6 +2153,7 @@ def _postprocess_full_messages(
                     + quote_usernames
                     + from_usernames
                     + at_usernames
+                    + _payment_usernames(merged)
                     + list(system_usernames)
                 )
                 if u
@@ -2142,6 +2176,7 @@ def _postprocess_full_messages(
 
     enterprise_contacts = _load_enterprise_contact_info(contact_db_path, sender_usernames)
     for m in merged:
+        _name_payment_people(m, sender_contact_rows, group_nicknames)
         # If appmsg doesn't provide sourcedisplayname, try mapping sourceusername to display name.
         if (not str(m.get("from") or "").strip()) and str(m.get("fromUsername") or "").strip():
             fu = str(m.get("fromUsername") or "").strip()
@@ -3692,6 +3727,7 @@ def _collect_chat_messages(
                         "senderUsername": sender_username,
                         "isSent": bool(is_sent),
                         "renderType": render_type,
+                        **(_payment_chat_fields(parsed, username, db_self_username) if render_type in ("groupCollection", "redPacket", "transfer") else {}),
                         **({"contactCard": card} if local_type in _CARD_TYPES else {}),
                         "content": content_text,
                         "atUsernames": at_usernames,
@@ -4828,6 +4864,7 @@ def list_chat_messages(
                         "senderUsername": sender_username,
                         "isSent": bool(is_sent),
                         "renderType": render_type,
+                        **(_payment_chat_fields(parsed, username, my_wxid) if render_type in ("groupCollection", "redPacket", "transfer") else {}),
                         **({"contactCard": card} if local_type in _CARD_TYPES else {}),
                         "content": content_text,
                         "title": title,
@@ -5026,6 +5063,7 @@ def list_chat_messages(
                     + list(pat_usernames_in_page)
                     + quote_usernames_in_page
                     + from_usernames
+                    + _payment_usernames(messages_window)
                     + list(system_usernames_in_page)
                 )
                 if u
@@ -5062,6 +5100,7 @@ def list_chat_messages(
         contact_db_path, sender_usernames_in_page,
     )
     for m in messages_window:
+        _name_payment_people(m, sender_contact_rows, group_nicknames)
         # If appmsg doesn't provide sourcedisplayname, try mapping sourceusername to display name.
         if (not str(m.get("from") or "").strip()) and str(m.get("fromUsername") or "").strip():
             fu = str(m.get("fromUsername") or "").strip()
@@ -5745,7 +5784,7 @@ async def _search_chat_messages_via_fts(
             if int(x.get("type") or 0) == 10000
         ]
         uniq_usernames = list(
-            dict.fromkeys([username] + [str(x.get("senderUsername") or "") for x in hits] + system_usernames)
+            dict.fromkeys([username] + [str(x.get("senderUsername") or "") for x in hits] + system_usernames + _payment_usernames(hits))
         )
         contact_rows = _load_contact_rows(contact_db_path, uniq_usernames)
         local_avatar_usernames = _query_head_image_usernames(head_image_db_path, uniq_usernames)
@@ -5768,12 +5807,13 @@ async def _search_chat_messages_via_fts(
             account_dir=account_dir,
             contact_db_path=contact_db_path,
             chatroom_id=username,
-            sender_usernames=[str(x.get("senderUsername") or "") for x in hits],
+            sender_usernames=uniq_usernames,
             allow_native_fallback=allow_native_enrichment,
         )
 
         for h in hits:
             su = str(h.get("senderUsername") or "").strip()
+            _name_payment_people(h, contact_rows, group_nicknames)
             h["conversationName"] = conv_name
             h["conversationAvatar"] = conv_avatar
             if su:
@@ -5805,6 +5845,7 @@ async def _search_chat_messages_via_fts(
                 [str(x.get("username") or "") for x in hits]
                 + [str(x.get("senderUsername") or "") for x in hits]
                 + system_usernames
+                + _payment_usernames(hits)
             )
         )
         contact_rows = _load_contact_rows(contact_db_path, uniq_contacts)
@@ -5820,6 +5861,7 @@ async def _search_chat_messages_via_fts(
             if (not cu.endswith("@chatroom")) or (not su):
                 continue
             group_senders_by_room.setdefault(cu, []).append(su)
+            group_senders_by_room[cu].extend(_payment_usernames([h]))
 
         group_nickname_cache: dict[str, dict[str, str]] = {}
         for cu, senders in group_senders_by_room.items():
@@ -5834,6 +5876,7 @@ async def _search_chat_messages_via_fts(
         for h in hits:
             cu = str(h.get("username") or "").strip()
             su = str(h.get("senderUsername") or "").strip()
+            _name_payment_people(h, contact_rows, group_nickname_cache.get(cu, {}))
             crow = contact_rows.get(cu)
             conv_name = _pick_display_name(crow, cu) if cu else ""
             if cu and (conv_name == cu):
@@ -5954,6 +5997,46 @@ async def search_chat_messages(
 
 
 
+def _resolve_packet_anchor(account_dir: Path, username: str, receipt_id: str) -> str:
+    # 只在点击时读取同一会话中的红包。签名链接和 sendid 不离开本机后端。
+    stem, table, local_id = _parse_message_anchor_local_id(receipt_id)
+    paths = _iter_message_db_paths(account_dir)
+    source = next((path for path in paths if path.stem == stem), None)
+    missing = HTTPException(status_code=404, detail="本地聊天记录中未找到对应红包")
+    if not source:
+        raise missing
+    with closing(sqlite3.connect(str(source))) as conn:
+        if not table or _resolve_msg_table_name(conn, username) != table:
+            raise missing
+        row = conn.execute(
+            f"SELECT compress_content, message_content FROM {_quote_ident(table)} WHERE local_id=? AND local_type=10000",
+            (local_id,),
+        ).fetchone()
+        send_id = _packet_receipt_id(_decode_message_content(*row)) if row else ""
+    if not send_id:
+        raise missing
+
+    pattern = re.compile(r"[?&]sendid=" + re.escape(send_id) + r"(?:&|$)")
+    for path in sorted(paths, key=lambda path: path != source):
+        with closing(sqlite3.connect(str(path))) as conn:
+            name = _resolve_msg_table_name(conn, username)
+            if not name:
+                continue
+            for kind in (49 | (2001 << 32), 49 | (2003 << 32), 49):
+                rows = conn.execute(
+                    f"SELECT local_id, compress_content, message_content FROM {_quote_ident(name)} WHERE local_type=?",
+                    (kind,),
+                )
+                for item_id, compressed, content in rows:
+                    text = _decode_message_content(compressed, content)
+                    if send_id not in text:
+                        continue
+                    url = html.unescape(_extract_xml_tag_text(text, "nativeurl"))
+                    if pattern.search(url) and _parse_app_message(text).get("renderType") == "redPacket":
+                        return f"{path.stem}:{name}:{item_id}"
+    raise missing
+
+
 @router.get("/api/chat/messages/around", summary="定位到某条消息并返回上下文")
 async def get_chat_messages_around(
     request: Request,
@@ -5989,13 +6072,15 @@ async def get_chat_messages_around(
         int(after),
     )
 
+    account_dir = _resolve_account_dir(account)
+    if anchor_id.startswith("packet:"):
+        anchor_id = await asyncio.to_thread(_resolve_packet_anchor, account_dir, username, anchor_id[7:])
     try:
         anchor_db_stem, anchor_table_name_in, anchor_local_id = _parse_message_anchor_local_id(anchor_id)
     except HTTPException:
         logger.warning("[%s] chat messages around invalid anchor format anchor_id=%s", trace_id, str(anchor_id or "").strip())
         raise
 
-    account_dir = _resolve_account_dir(account)
     contact_db_path = account_dir / "contact.db"
     head_image_db_path = account_dir / "head_image.db"
     message_resource_db_path = account_dir / "message_resource.db"

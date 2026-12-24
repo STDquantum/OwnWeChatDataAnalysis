@@ -130,7 +130,10 @@
           {{ searchContextBannerText }}
         </div>
         <div class="ml-auto flex items-center gap-2">
-          <button type="button" class="chat-context-banner-btn text-xs px-3 py-1 rounded-md bg-white border border-emerald-200 hover:bg-emerald-100" @click="exitSearchContext">
+          <button v-if="searchContext.kind === 'packet'" type="button" class="chat-context-banner-btn text-xs px-3 py-1 rounded-md bg-white border border-emerald-200 hover:bg-emerald-100" @click="returnFromPacket">
+            返回领取消息
+          </button>
+          <button v-else type="button" class="chat-context-banner-btn text-xs px-3 py-1 rounded-md bg-white border border-emerald-200 hover:bg-emerald-100" @click="exitSearchContext">
             退出定位
           </button>
           <button type="button" class="chat-context-banner-btn2 text-xs px-3 py-1 rounded-md bg-white border border-gray-200 hover:bg-gray-50" @click="refreshSelectedMessages">

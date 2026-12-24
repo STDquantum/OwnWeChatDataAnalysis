@@ -30,6 +30,7 @@ MessageType = Literal[
     "link",
     "transfer",
     "redPacket",
+    "groupCollection",
     "location",
     "system",
     "quote",

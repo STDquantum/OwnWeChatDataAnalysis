@@ -19,7 +19,12 @@
       <div class="message-time-divider px-2.5 py-0.5 text-xs">
         <button v-if="message.sourceName" class="mr-1 hover:underline" :class="{ 'privacy-blur': privacyMode }"
           title="定位到原聊天" @click="$emit('locate')">{{ message.sourceName }} ↗</button>
-        <template v-if="message.systemSegments?.length">
+        <template v-if="message.packetAnchor && !privacyMode && !message.sourceName && locatePacket && packetIndex >= 0">
+          <img class="packet-symbol" src="/assets/images/wechat/wechat-trans-icon3.png" alt="">
+          <span>{{ message.content.slice(0, packetIndex) }}</span><button type="button" class="packet-link"
+            title="定位到原红包" @click.stop="locatePacket(message)">红包</button><span>{{ message.content.slice(packetIndex + 2) }}</span>
+        </template>
+        <template v-else-if="message.systemSegments?.length">
           <span
             v-for="(part, index) in message.systemSegments"
             :key="index"
@@ -116,7 +121,7 @@
 </template>
 
 <script>
-import { defineComponent, ref, toRef, unref } from 'vue'
+import { computed, defineComponent, ref, toRef, unref } from 'vue'
 import ContactProfileCard from '~/components/chat/ContactProfileCard.vue'
 import MessageContent from '~/components/chat/MessageContent.vue'
 
@@ -150,6 +155,7 @@ export default defineComponent({
       memberTip,
       showMember,
       ...props.state,
+      packetIndex: computed(() => props.message.content.indexOf('红包', props.message.content.indexOf('领取'))),
       message: toRef(props, 'message')
     }
   }
@@ -157,6 +163,9 @@ export default defineComponent({
 </script>
 
 <style scoped>
+.packet-symbol { display:inline-block; width:13px; margin-right:5px; vertical-align:-3px; }
+.packet-link { color:#e58417; cursor:pointer; }
+.packet-link:hover, .packet-link:focus-visible { text-decoration:underline; }
 .system-member {
   cursor: help;
   text-decoration: underline dotted;

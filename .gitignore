@@ -126,6 +126,7 @@ pro-shots/
 /tmp/stt-integration-20260921/
 
 # Local account material, generated tests, and private investigation notes
+/.codex-attachments/
 /tmp/
 /voice_models/
 /voice_runtimes/

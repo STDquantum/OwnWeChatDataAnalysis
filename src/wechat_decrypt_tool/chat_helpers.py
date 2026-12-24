@@ -1365,6 +1365,100 @@ def _parse_group_announcement(text: str) -> dict[str, Any]:
     }
 
 
+def _payment_expiry(pay_info: str) -> str:
+    expires = _extract_xml_tag_text(pay_info, "invalidtime")
+    if re.fullmatch(r"[1-9][0-9]{9}", expires):
+        return datetime.fromtimestamp(int(expires)).strftime("%Y-%m-%d %H:%M")
+    return ""
+
+
+def _collection_people(aa: str) -> list[dict[str, Any]]:
+    # 两份名单通常重复。每条记录为用户名、金额（分）、标记。
+    if _extract_xml_tag_text(aa, "newaatype") not in {"2", "3"}:
+        return []
+    payers = _extract_xml_tag_text(aa, "customize_payerlist") or _extract_xml_tag_text(aa, "payerlist")
+    people = []
+    for entry in payers.strip("|").split("|"):
+        fields = entry.split(",")
+        if len(fields) != 3 or not fields[0].strip() or not re.fullmatch(r"[0-9]{1,10}", fields[1]):
+            return []  # 不以部分有效的名单计算总额
+        people.append({"username": fields[0].strip(), "cents": int(fields[1])})
+    return people
+
+
+def _collection_fields(pay_info: str) -> dict[str, Any]:
+    people = _collection_people(_extract_xml_tag_text(pay_info, "newaa"))
+    expires = _payment_expiry(pay_info)
+    summary = f"截止 {expires[5:]}" if expires else ""
+    if people:
+        amounts = [person["cents"] for person in people]
+        equal = len(set(amounts)) == 1
+        cents = amounts[0] if equal else sum(amounts)
+        label = "每人" if equal else "合计"
+        summary = f"{len(amounts)}人 · {label} ¥{cents // 100}.{cents % 100:02d}"
+    return {"collectionDetail": summary, "paymentDetails": {"people": people, "expires": expires}}
+
+
+def _is_red_packet_cover_url(url: str) -> bool:
+    return bool(re.fullmatch(r"https://snssvp(?:pic[a-z])?\.video\.qq\.com/svid/[A-Za-z0-9_./%+=?&-]+", url))
+
+
+def _red_packet_details(pay_info: str) -> dict[str, Any]:
+    details = {}
+    expires = _payment_expiry(pay_info)
+    if expires:
+        details["expires"] = expires
+    # 只读取发出个数，不向界面传递带签名的链接。
+    url = html.unescape(_extract_xml_tag_text(pay_info, "nativeurl"))
+    count = re.search(r"[?&]total_num=([1-9][0-9]{0,5})(?:&|$)", url)
+    if count:
+        details["count"] = int(count[1])
+    recipient = _extract_xml_tag_text(pay_info, "exclusive_recv_username")
+    if recipient:
+        details["people"] = [{"username": recipient}]
+    cover = _extract_xml_tag_text(pay_info, "corpname")
+    if cover:
+        details["coverName"] = cover
+    covers = {}
+    for key, tag in (
+        ("sent", "senderc2cshowsourceurl"),
+        ("received", "receiverc2cshowsourceurl"),
+        ("portrait", "recshowsourceurl"),
+        ("detail", "detailshowsourceurl"),
+    ):
+        source = html.unescape(_extract_xml_tag_text(pay_info, tag))
+        if _is_red_packet_cover_url(source):
+            covers[key] = source
+    if covers:
+        details["covers"] = covers
+    return details
+
+
+def _payment_chat_fields(parsed: dict[str, Any], conversation: str, self_username: str) -> dict[str, Any]:
+    if parsed.get("renderType") == "transfer":
+        # 回执的消息发送者可能是收款人。转账方向以原始付款、收款账号为准。
+        payer = parsed.get("payerUsername")
+        receiver = parsed.get("receiverUsername")
+        if not payer and receiver and not conversation.endswith("@chatroom") and self_username != conversation:
+            if receiver == self_username:
+                payer = conversation
+            elif receiver == conversation:
+                payer = self_username
+        people = [
+            {"username": user, "role": role, "isSelf": user == self_username}
+            for role, user in (("payer", payer), ("receiver", receiver))
+            if user
+        ]
+        return {"paymentDetails": {"people": people}} if people else {}
+
+    fields = {}
+    if "collectionDetail" in parsed:
+        fields["collectionDetail"] = parsed["collectionDetail"]
+    if parsed.get("paymentDetails"):
+        fields["paymentDetails"] = parsed["paymentDetails"]
+    return fields
+
+
 def _parse_app_message(text: str) -> dict[str, Any]:
     def _extract_appmsg_type(xml_text: str) -> int:
         """提取 <appmsg> 直系子节点的 <type>，避免被 refermsg/recorditem/weappinfo 等嵌套块里的 <type> 干扰。"""
@@ -1741,6 +1835,20 @@ def _parse_app_message(text: str) -> dict[str, Any]:
     if app_type == 62 or patmsg_attr:
         return {"renderType": "system", "content": "[拍一拍]"}
 
+    # 群收款和红包共用 2001，备注本身也可能包含“群收款”。
+    if app_type in (0, 2001, 2003):
+        pay_info = _extract_xml_tag_text(text, "wcpayinfo")
+        if re.search(r"<newaa\b", pay_info, re.IGNORECASE) or _extract_xml_tag_text(pay_info, "scenetext") == "群收款":
+            return {
+                "renderType": "groupCollection",
+                **_collection_fields(pay_info),
+                "content": _extract_xml_tag_text(pay_info, "sendertitle")
+                or _extract_xml_tag_text(pay_info, "receivertitle")
+                or title
+                or "群收款",
+                "title": "群收款",
+            }
+
     if app_type == 2000 or (
         "<wcpayinfo" in text and ("transfer" in text.lower() or "paysubtype" in text.lower())
     ):
@@ -1762,6 +1870,8 @@ def _parse_app_message(text: str) -> dict[str, Any]:
 
         return {
             "renderType": "transfer",
+            "payerUsername": _extract_xml_tag_or_attr(text, "payer_username"),
+            "receiverUsername": _extract_xml_tag_or_attr(text, "receiver_username"),
             "content": (pay_memo or "").strip(),
             "title": (feedesc or title or "").strip(),
             "amount": feedesc or "",
@@ -1785,6 +1895,7 @@ def _parse_app_message(text: str) -> dict[str, Any]:
         cover = _extract_xml_tag_text(text, "receiverc2cshowsourceurl")
         return {
             "renderType": "redPacket",
+            "paymentDetails": _red_packet_details(_extract_xml_tag_text(text, "wcpayinfo")),
             "content": (sendertitle or receivertitle or title or "红包").strip() or "红包",
             "title": (senderdes or receiverdes or des or "").strip(),
             "coverUrl": cover or "",
@@ -1880,11 +1991,15 @@ def _build_latest_message_preview(
         qc = str(parsed.get("quoteContent") or "").strip()
         c0 = str(parsed.get("content") or "").strip()
         content_text = qc or c0 or qt or "[引用消息]"
-    elif local_type in (49, 49 | (19 << 32)):
+    elif local_type in (49, 49 | (19 << 32), 49 | (2001 << 32), 49 | (2003 << 32)):
         parsed = _parse_app_message(raw_text)
         rt = str(parsed.get("renderType") or "")
         content_text = str(parsed.get("content") or "")
         title_text = str(parsed.get("title") or "").strip()
+        if rt == "groupCollection":
+            content_text = "[群收款]" + (content_text if content_text != "群收款" else "")
+        elif local_type != 49 and rt == "redPacket":
+            content_text = "[红包]"
         if rt == "chatHistory":
             content_text = "[聊天记录]"
         if rt == "file" and title_text:
@@ -2996,6 +3111,7 @@ def _row_to_search_hit(
         "senderUsername": sender_username,
         "isSent": bool(is_sent),
         "renderType": render_type,
+        **(_payment_chat_fields(parsed, username, resolved_self_username) if render_type in ("groupCollection", "redPacket", "transfer") else {}),
         "content": content_text,
         "title": title,
         "url": url,

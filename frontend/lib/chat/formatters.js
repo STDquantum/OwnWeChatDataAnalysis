@@ -178,6 +178,20 @@ export const isTransferOverdue = (message) => {
   return text.includes('过期')
 }
 
+export const getTransferDirection = (message) => {
+  const people = message?.paymentDetails?.people || []
+  const name = role => {
+    const person = people.find(item => item.role === role)
+    if (person?.isSelf) return '我'
+    return person?.displayName || person?.username || ''
+  }
+  const payer = name('payer')
+  const receiver = name('receiver')
+  if (payer && receiver) return `${payer} → ${receiver}`
+  if (receiver) return `转给 ${receiver}`
+  return payer ? `付款人 ${payer}` : ''
+}
+
 export const getTransferTitle = (message) => {
   const paySubType = String(message?.paySubType || '').trim()
   if (message?.transferStatus) return message.transferStatus

@@ -194,6 +194,14 @@ class TestChatExportHtmlFormat(unittest.TestCase):
                 "</wcpayinfo>"
                 "</appmsg></msg>"
             )
+            collection_xml = (
+                "<msg><appmsg><type>2001</type><wcpayinfo>"
+                "<sendertitle><![CDATA[聚餐🍜]]></sendertitle>"
+                "<newaa><newaatype>2</newaatype>"
+                "<payerlist>a,350,1|b,350,1</payerlist>"
+                "<customize_payerlist>a,350,1|b,350,1</customize_payerlist></newaa>"
+                "</wcpayinfo></appmsg></msg>"
+            )
             voip_xml = (
                 "<msg><VoIPBubbleMsg>"
                 "<room_type>1</room_type>"
@@ -231,6 +239,7 @@ class TestChatExportHtmlFormat(unittest.TestCase):
                 (9, self._VOICE_SERVER_ID, 34, 9, 1, 1735689609, voice_xml, None),
                 (10, 1010, 49, 10, 1, 1735689610, quote_voice_xml, None),
                 (11, 1011, 50, 11, 1, 1735689611, video_voip_xml, None),
+                (12, 1012, 49 | (2001 << 32), 12, 1, 1735689612, collection_xml, None),
             ]
             conn.executemany(
                 f"INSERT INTO {table_name} (local_id, server_id, local_type, sort_seq, real_sender_id, create_time, message_content, compress_content) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -415,6 +424,11 @@ class TestChatExportHtmlFormat(unittest.TestCase):
 
                     self.assertIn("wechat-transfer-card", html_text)
                     self.assertIn("wechat-redpacket-card", html_text)
+                    self.assertIn("<span>微信红包</span>", html_text)
+                    self.assertIn("<span>群收款</span>", html_text)
+                    self.assertIn("wechat-collection-icon", html_text)
+                    self.assertIn("聚餐🍜", html_text)
+                    self.assertIn("2人 · 每人 ¥3.50", html_text)
                     self.assertIn("wechat-chat-history-card", html_text)
                     self.assertIn("wechat-voip-bubble", html_text)
                     self.assertIn("wechat-video-call.svg", html_text)

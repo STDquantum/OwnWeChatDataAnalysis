@@ -194,6 +194,7 @@ export const useChatMessages = ({
     { value: 'chatHistory', label: '聊天记录' },
     { value: 'transfer', label: '转账' },
     { value: 'redPacket', label: '红包' },
+    { value: 'groupCollection', label: '群收款' },
     { value: 'location', label: '位置' },
     { value: 'voip', label: '通话' },
     { value: 'system', label: '系统' }
@@ -1768,6 +1769,7 @@ export const useChatMessages = ({
           hasMore: response?.hasMore,
           renderTypes: filterActive ? String(messageTypeFilter.value || '') : '',
           filterMode: filterActive ? 'progressive' : '',
+          emptyFilterPage: filterActive && mapped.length === 0 && !!response?.hasMore,
           scanOffset: filterActive ? scanOffset : null,
           filterOffset: filterActive ? filterOffset : null,
           scanLimit: filterActive ? messageTypeFilterScanPageSize : null,
