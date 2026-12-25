@@ -77,6 +77,8 @@ contextBridge.exposeInMainWorld("wechatDesktop", {
   setAutoLaunch: (enabled) => ipcRenderer.invoke("app:setAutoLaunch", !!enabled),
 
   getCloseBehavior: () => ipcRenderer.invoke("app:getCloseBehavior"),
+  getLinkBrowser: () => ipcRenderer.invoke("app:getLinkBrowser"),
+  setLinkBrowser: (browser) => ipcRenderer.invoke("app:setLinkBrowser", browser),
   setCloseBehavior: (behavior) => ipcRenderer.invoke("app:setCloseBehavior", String(behavior || "")),
 
   getBackendPort: () => ipcRenderer.invoke("backend:getPort"),

@@ -338,8 +338,12 @@ export const useChatHistoryWindows = ({
     })()
   }
 
-  const openChatHistoryLinkWindow = (record) => {
+  const openChatHistoryLinkWindow = async (record) => {
     if (!process.client) return
+    if (window.wechatDesktop?.getLinkBrowser && await window.wechatDesktop.getLinkBrowser() === 'system') {
+      if (!record?.url && record?.fromnewmsgid) await resolveChatHistoryLinkRecord(record)
+      if (await openMessageExternalUrl(record?.url)) return
+    }
     const title = String(record?.title || record?.content || '链接').trim()
     const url = String(record?.url || '').trim()
     const preview = String(record?.preview || '').trim()

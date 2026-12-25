@@ -1,5 +1,6 @@
 import { nextTick, ref, toRaw } from 'vue'
 import { showErrorAlert } from '~/composables/useErrorNotice'
+import { normalizeMessageHttpUrl } from '~/lib/chat/message-links'
 
 const CONTEXT_MENU_MARGIN = 8
 
@@ -92,11 +93,26 @@ export const useChatEditing = ({
       visible: true,
       x: event.clientX,
       y: event.clientY,
+      linkUrl: window.wechatDesktop?.openExternalUrl
+        ? normalizeMessageHttpUrl(event.target?.closest?.('a[href]')?.href ||
+            (message?.renderType === 'link' || message?.kind === 'link' ? message.url : ''))
+        : '',
       message,
       kind: actualKind,
       disabled
     }
     scheduleContextMenuReposition()
+  }
+
+  const onOpenSystemBrowserClick = async () => {
+    const url = contextMenu.value.linkUrl
+    closeContextMenu()
+    if (!url) return
+    try {
+      await window.wechatDesktop.openExternalUrl(url)
+    } catch {
+      showErrorAlert('无法使用系统默认浏览器打开链接')
+    }
   }
 
   const copyTextToClipboard = async (text) => {
@@ -219,6 +235,7 @@ export const useChatEditing = ({
     contextMenuElement,
     closeContextMenu,
     openMediaContextMenu,
+    onOpenSystemBrowserClick,
     copyTextToClipboard,
     onCopyMessageTextClick,
     onCopyMessageJsonClick,

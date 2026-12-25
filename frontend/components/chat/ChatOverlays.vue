@@ -935,6 +935,14 @@
       @click.stop
     >
       <button
+        v-if="contextMenu.linkUrl"
+        class="chat-context-menu__item block w-full text-left px-3 py-2 whitespace-nowrap"
+        type="button"
+        @click="onOpenSystemBrowserClick"
+      >
+        使用系统默认浏览器打开
+      </button>
+      <button
         class="chat-context-menu__item block w-full text-left px-3 py-2"
         type="button"
         @click="onCopyMessageTextClick"

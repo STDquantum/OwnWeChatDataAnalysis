@@ -66,6 +66,25 @@
           <section ref="desktopSectionRef">
             <div class="mb-2.5 text-[12px] font-bold text-[#999] tracking-widest">桌面行为</div>
             <div class="overflow-hidden rounded-[10px] border border-[#e7e7e7] bg-white divide-y divide-[#ececec]">
+              <div v-if="isDesktopEnv" class="px-3.5 py-3">
+                <div class="flex items-center justify-between gap-3">
+                  <div class="min-w-0 flex-1">
+                    <label for="link-browser" class="text-[13px] font-medium text-[#222]">链接默认打开方式</label>
+                    <div class="mt-0.5 text-[11px] text-[#909090]">也可右键点击聊天链接，单次使用系统默认浏览器打开</div>
+                  </div>
+                  <select
+                    id="link-browser"
+                    v-model="linkBrowser"
+                    class="shrink-0 rounded-[6px] border border-[#e2e2e2] bg-white px-2 py-1 text-[12px] text-[#333] outline-none transition focus:border-[#07b75b] focus:ring-1 focus:ring-[#07b75b]/30"
+                    :disabled="linkBrowserBusy"
+                    @change="syncLinkBrowser(linkBrowser)"
+                  >
+                    <option value="internal">内置浏览器</option>
+                    <option value="system">系统默认浏览器</option>
+                  </select>
+                </div>
+                <ErrorNotice v-if="linkBrowserError" :message="linkBrowserError" compact manual class="mt-1.5 text-[11px] text-red-600" />
+              </div>
               <div class="px-3.5 py-3">
                 <div class="flex items-center justify-between gap-3">
                   <div class="min-w-0 flex-1">
@@ -623,7 +642,7 @@ const emit = defineEmits(['close'])
 const api = useApi()
 
 const settingNavItems = [
-  { key: 'desktop', label: '桌面行为', hint: '启动 / 关闭 / 端口' },
+  { key: 'desktop', label: '桌面行为', hint: '链接 / 启动 / 关闭 / 端口' },
   { key: 'voice', label: '语音转文字', hint: 'CPU / NVIDIA GPU' },
   { key: 'keys', label: '数据库与密钥', hint: '密钥查看 / 复制' },
   { key: 'startup', label: '启动偏好', hint: '默认页面' },
@@ -650,6 +669,25 @@ const desktopAutoLaunchLoading = ref(false)
 const desktopAutoLaunchError = ref('')
 
 const desktopCloseBehavior = ref('tray')
+const linkBrowser = ref('internal')
+const linkBrowserBusy = ref(false)
+const linkBrowserError = ref('')
+let savedLinkBrowser = 'internal'
+
+const syncLinkBrowser = async (next) => {
+  linkBrowserBusy.value = true
+  linkBrowserError.value = ''
+  try {
+    savedLinkBrowser = next
+      ? await window.wechatDesktop.setLinkBrowser(next)
+      : await window.wechatDesktop.getLinkBrowser()
+  } catch (e) {
+    linkBrowserError.value = e?.message || '无法读写链接打开方式'
+  } finally {
+    linkBrowser.value = savedLinkBrowser
+    linkBrowserBusy.value = false
+  }
+}
 const desktopCloseBehaviorLoading = ref(false)
 const desktopCloseBehaviorError = ref('')
 
@@ -1873,6 +1911,7 @@ const refreshSettingsDialogData = async () => {
   if (isDesktopEnv.value) {
     tasks.push(refreshDesktopAutoLaunch())
     tasks.push(refreshDesktopCloseBehavior())
+    tasks.push(syncLinkBrowser())
     tasks.push(refreshDesktopOutputDir())
     tasks.push(refreshDesktopOutputDirProgress())
   }

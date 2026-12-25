@@ -18,6 +18,7 @@ const net = require("net");
 const os = require("os");
 const path = require("path");
 const { Worker } = require("worker_threads");
+const { installLinkBrowser } = require("./link-browser.cjs");
 const {
   cleanupOutputDirectoryBackup,
   getDefaultOutputDirPath,
@@ -762,6 +763,7 @@ function loadDesktopSettings() {
     // 'tray' (default): closing the window hides it to the system tray.
     // 'exit': closing the window quits the app.
     closeBehavior: "tray",
+    linkBrowser: "internal",
     // Backend (FastAPI) listens on this port. Used in packaged builds.
     backendPort: DEFAULT_BACKEND_PORT,
     // Custom output dir; empty string means use the default dataDir/output.
@@ -900,6 +902,10 @@ function getOutputDirInfo() {
     canChange,
     changeUnavailableReason: canChange ? "" : "无法定位 output 目录",
   };
+}
+
+function getLinkBrowser() {
+  return loadDesktopSettings().linkBrowser === "system" ? "system" : "internal";
 }
 
 function getCloseBehavior() {
@@ -1934,6 +1940,13 @@ function createMainWindow() {
     },
   });
 
+  installLinkBrowser(win, {
+    getBrowser: getLinkBrowser,
+    openExternal: (url) => shell.openExternal(url),
+    Menu,
+    onError: (error) => dialog.showErrorBox("无法使用系统默认浏览器打开链接", error.message),
+  });
+
   win.on("close", (event) => {
     // In packaged builds, we default to "close -> minimize to tray" unless the user opts out.
     if (!app.isPackaged) return;
@@ -2267,6 +2280,20 @@ function registerWindowIpc() {
       return !!(settings?.openAtLogin || settings?.executableWillLaunchAtLogin);
     } catch {
       return on;
+    }
+  });
+
+  ipcMain.handle("app:getLinkBrowser", getLinkBrowser);
+  ipcMain.handle("app:setLinkBrowser", (_event, next) => {
+    if (!["internal", "system"].includes(next)) throw new Error("无效的链接打开方式");
+    const previous = getLinkBrowser();
+    desktopSettings.linkBrowser = next;
+    try {
+      persistDesktopSettings({ throwOnError: true });
+      return next;
+    } catch (error) {
+      desktopSettings.linkBrowser = previous;
+      throw error;
     }
   });
 

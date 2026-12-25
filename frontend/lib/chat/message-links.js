@@ -46,7 +46,8 @@ export const openMessageExternalUrl = async (value) => {
   const url = normalizeMessageHttpUrl(value)
   if (!url || typeof window === 'undefined') return false
 
-  if (window.wechatDesktop?.openExternalUrl) {
+  // New desktop builds route window.open and target="_blank" through the same preference.
+  if (!window.wechatDesktop?.getLinkBrowser && window.wechatDesktop?.openExternalUrl) {
     try {
       const result = await window.wechatDesktop.openExternalUrl(url)
       if (result?.ok !== false) return true
