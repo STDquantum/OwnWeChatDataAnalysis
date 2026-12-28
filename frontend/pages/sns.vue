@@ -35,7 +35,7 @@
         <input
             v-model="snsUserQuery"
             type="text"
-            placeholder="搜索"
+            placeholder="搜索名称、拼音首字母或微信账号"
             class="mt-2 w-full px-3 py-2 rounded-md border border-gray-200 bg-white text-sm outline-none focus:ring-2 focus:ring-[#576b95]/30 focus:border-[#576b95]"
         />
         <div v-if="syncWarning" class="mt-2 text-xs leading-5 text-amber-700">{{ syncWarning }}</div>
@@ -116,46 +116,26 @@
 	        <div class="max-w-2xl mx-auto px-4 py-4">
             <div class="relative w-full mb-12 -mt-4 bg-white">
               <div class="h-64 w-full bg-[#333333] relative overflow-hidden group">
-                <img
-                    v-if="activeCover && activeCover.media && activeCover.media.length > 0"
-                    :src="getSnsMediaUrl(activeCover, activeCover.media[0], 0, activeCover.media[0].url)"
-                    class="w-full h-full object-cover"
-                    alt="朋友圈封面"
-                />
+                <button
+                    v-if="activeCover?.media?.[0]"
+                    type="button"
+                    class="block w-full h-full cursor-zoom-in"
+                    aria-label="放大查看朋友圈封面"
+                    @click.stop="openCoverPreview"
+                >
+                  <img
+                      :src="getSnsMediaUrl(activeCover, activeCover.media[0], 0, activeCover.media[0].url)"
+                      class="w-full h-full object-cover"
+                      alt="朋友圈封面"
+                  />
+                </button>
 
                 <div
-                    v-if="(activeCover && Number(activeCover.createTime || 0)) || (covers && covers.length > 1)"
+                    v-if="Number(activeCover?.createTime)"
                     class="absolute top-3 right-3 z-10 text-[11px] text-white bg-black/40 backdrop-blur-sm px-2 py-1 rounded pointer-events-none"
                 >
-                  <span v-if="activeCover && Number(activeCover.createTime || 0)">{{ formatCoverTime(activeCover.createTime) }}</span>
-                  <span v-if="covers && covers.length > 1">
-                    <span v-if="activeCover && Number(activeCover.createTime || 0)">&nbsp;·&nbsp;</span>{{ coverIndex + 1 }}/{{ covers.length }}
-                  </span>
+                  {{ formatCoverTime(activeCover.createTime) }}
                 </div>
-
-                <button
-                    v-if="covers && covers.length > 1"
-                    type="button"
-                    class="absolute left-2 top-1/2 -translate-y-1/2 z-10 text-white/90 hover:text-white p-2 rounded-full bg-black/25 hover:bg-black/40 transition-colors"
-                    title="上一张封面"
-                    @click.stop="prevCover"
-                >
-                  <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
-                  </svg>
-                </button>
-
-                <button
-                    v-if="covers && covers.length > 1"
-                    type="button"
-                    class="absolute right-2 top-1/2 -translate-y-1/2 z-10 text-white/90 hover:text-white p-2 rounded-full bg-black/25 hover:bg-black/40 transition-colors"
-                    title="下一张封面"
-                    @click.stop="nextCover"
-                >
-                  <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
-                  </svg>
-                </button>
               </div>
               <div class="absolute right-4 -bottom-6 flex items-end gap-4">
                 <div class="text-white font-bold text-xl mb-7 drop-shadow-md">
@@ -243,7 +223,17 @@
                   </span>
                 </div>
 
-                <div v-if="post.type === 3" class="mt-2 w-full" :class="{ 'privacy-blur': privacyMode }">
+                <SnsNoteCard
+                  v-if="post.type === 26 && post.note"
+                  :key="post.id"
+                  :post="post"
+                  :class="{ 'privacy-blur': privacyMode }"
+                  :cover="post.media?.[0] ? getMediaThumbSrc(post, post.media[0], 0) : ''"
+                  :account="selectedAccount"
+                  :use-cache="snsUseCache"
+                  @preview="(media, idx) => onMediaClick(post, media[idx], idx, media)"
+                />
+                <div v-else-if="post.type === 3" class="mt-2 w-full" :class="{ 'privacy-blur': privacyMode }">
                   <a :href="post.contentUrl" target="_blank" class="block w-full bg-[#F7F7F7] p-2 rounded-sm no-underline hover:bg-[#EFEFEF] transition-colors">
                     <div class="flex items-center gap-3">
                       <img
@@ -697,7 +687,7 @@
                     <circle cx="11" cy="11" r="7" />
                     <path d="m16 16 4 4" />
                   </svg>
-                  <input v-model="exportSearchQuery" type="search" placeholder="搜索名称或 username" aria-label="搜索导出联系人" :class="{ 'privacy-blur': privacyMode }" />
+                <input v-model="exportSearchQuery" type="search" placeholder="搜索名称、拼音首字母或微信账号" aria-label="搜索导出联系人" :class="{ 'privacy-blur': privacyMode }" />
                 </label>
                 <button type="button" class="app-export-secondary-button" :disabled="!exportFilteredSnsUsers.length" @click="toggleSelectAllFilteredExportUsers">
                   {{ areAllFilteredExportUsersSelected ? '取消全选' : '全选结果' }}
@@ -1016,12 +1006,11 @@
     <!-- Image preview modal -->
 	    <div
 	      v-if="previewCtx"
-	      class="fixed inset-0 z-[60] bg-black/90 flex items-center justify-center overflow-hidden"
+	      class="media-preview-overlay z-[60] bg-black/90 flex items-center justify-center"
 	      @click="closeImagePreview"
         @wheel.prevent="onPreviewWheel"
-        @dblclick.stop="resetPreviewImageTransform"
 	    >
-	      <div class="relative max-w-[92vw] max-h-[92vh] flex flex-col items-center" @click.stop>
+	      <div :key="previewCtx.idx" class="relative max-w-[92vw] max-h-[92vh] flex flex-col items-center" @click.stop>
 	        <video
 	          v-if="previewIsVideo"
 	          ref="previewVideoEl"
@@ -1041,6 +1030,11 @@
 	          :poster="previewSrc"
 	          class="max-w-[90vw] max-h-[70vh] object-contain"
             :style="previewImageTransformStyle"
+            @pointerdown="startPreviewDrag"
+            @pointermove="movePreviewDrag"
+            @pointerup="endPreviewDrag"
+            @pointercancel="endPreviewDrag"
+            @lostpointercapture="endPreviewDrag"
 	          autoplay
 	          loop
 	          :muted="previewLivePhotoMuted"
@@ -1050,12 +1044,16 @@
 	        <img
             v-else
             :src="previewSrc"
-            alt="预览"
+            :alt="previewCtx.media.label || '预览'"
             class="max-w-[90vw] max-h-[70vh] object-contain select-none"
             :style="previewImageTransformStyle"
+            @pointerdown="startPreviewDrag"
+            @pointermove="movePreviewDrag"
+            @pointerup="endPreviewDrag"
+            @pointercancel="endPreviewDrag"
+            @lostpointercapture="endPreviewDrag"
             draggable="false"
             @error="onPreviewImageError"
-            @dblclick.stop="resetPreviewImageTransform"
           />
 
 	        <ErrorNotice
@@ -1067,35 +1065,28 @@
 
 	      </div>
 
-        <div
-          v-if="!previewIsVideo"
-          class="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-2 rounded-full bg-black/35 border border-white/15 px-3 py-2 text-white backdrop-blur"
-          @click.stop
-          @dblclick.stop
-        >
-          <button
-            type="button"
-            class="w-8 h-8 rounded-full hover:bg-white/15 flex items-center justify-center text-lg leading-none"
-            title="缩小"
-            @click.stop="zoomPreviewImageOut"
-          >−</button>
-          <button
-            type="button"
-            class="min-w-[54px] h-8 px-2 rounded-full hover:bg-white/15 text-xs"
-            title="重置缩放"
-            @click.stop="resetPreviewImageTransform"
-          >{{ previewImagePercent }}%</button>
-          <button
-            type="button"
-            class="w-8 h-8 rounded-full hover:bg-white/15 flex items-center justify-center text-lg leading-none"
-            title="放大"
-            @click.stop="zoomPreviewImageIn"
-          >+</button>
+        <div v-if="previewCount > 1 || previewCtx.media.thumbnailOnly" aria-live="polite"
+             class="absolute top-4 left-1/2 -translate-x-1/2 rounded-full bg-black/50 px-3 py-1.5 text-sm text-white tabular-nums">
+          <span v-if="previewCount > 1">{{ previewCtx.idx + 1 }} / {{ previewCount }}</span>
+          <span v-if="previewCtx.media.thumbnailOnly"> {{ previewCtx.media.label }} · 仅缩略图</span>
         </div>
+        <template v-if="previewCount > 1">
+          <button v-for="step in [-1, 1]" :key="step" type="button"
+                  :aria-label="step < 0 ? '上一项' : '下一项'"
+                  :disabled="previewCtx.idx + step < 0 || previewCtx.idx + step >= previewCount"
+                  class="absolute top-1/2 -translate-y-1/2 rounded-full bg-black/50 p-2 text-white hover:bg-black/80 disabled:opacity-25"
+                  :class="step < 0 ? 'left-2 sm:left-5' : 'right-2 sm:right-5'"
+                  @click.stop="movePreview(step)" @dblclick.stop>
+            <svg class="h-7 w-7" :class="{ 'rotate-180': step < 0 }" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+              <path d="m9 5 7 7-7 7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </template>
+
 
 	      <button
 	        v-if="previewLivePhotoVideoSrc && !previewHasLivePhotoVideoError"
-	        class="absolute top-4 right-16 text-white/80 hover:text-white p-2 rounded-full bg-black/30 hover:bg-black/50 transition-colors"
+	        class="absolute top-16 right-20 text-white/80 hover:text-white p-2 rounded-full bg-black/30 hover:bg-black/50 transition-colors"
 	        :title="previewLivePhotoMuted ? '开启声音' : '静音'"
 	        @click.stop="togglePreviewLivePhotoMuted"
 	      >
@@ -1111,7 +1102,8 @@
 	      </button>
 
 	      <button
-	        class="absolute top-4 right-4 text-white/80 hover:text-white p-2 rounded-full bg-black/30 hover:bg-black/50 transition-colors"
+	        aria-label="关闭预览" title="关闭预览 (Esc)"
+            class="absolute top-16 right-6 text-white/80 hover:text-white p-2 rounded-full bg-black/30 hover:bg-black/50 transition-colors"
 	        @click.stop="closeImagePreview"
 	      >
 	        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1124,7 +1116,9 @@
 </template>
 
 <script setup>
+import { useImagePreviewTransform } from '~/lib/useImagePreviewTransform'
 import { storeToRefs } from 'pinia'
+import SnsNoteCard from '~/components/SnsNoteCard.vue'
 import { useChatAccountsStore } from '~/stores/chatAccounts'
 import { usePrivacyStore } from '~/stores/privacy'
 import { parseTextWithEmoji } from '~/lib/wechat-emojis'
@@ -1185,31 +1179,10 @@ const error = ref('')
 const syncWarning = ref('')
 const snsUseCache = ref(true)
 
-const coverData = ref(null)
-const covers = ref([])
-const coverIndex = ref(0)
-
-const activeCover = computed(() => {
-  const list = Array.isArray(covers.value) ? covers.value : []
-  if (list.length > 0) {
-    const idx = Math.max(0, Math.min(Number(coverIndex.value) || 0, list.length - 1))
-    return list[idx] || null
-  }
-  return coverData.value
-})
-
-const prevCover = () => {
-  const list = Array.isArray(covers.value) ? covers.value : []
-  if (list.length <= 1) return
-  const cur = Number(coverIndex.value) || 0
-  coverIndex.value = (cur - 1 + list.length) % list.length
-}
-
-const nextCover = () => {
-  const list = Array.isArray(covers.value) ? covers.value : []
-  if (list.length <= 1) return
-  const cur = Number(coverIndex.value) || 0
-  coverIndex.value = (cur + 1) % list.length
+const activeCover = ref(null)
+const openCoverPreview = () => {
+  const cover = activeCover.value
+  if (cover?.media?.[0]) openImagePreview(cover, { ...cover.media[0], type: 2, label: '朋友圈封面大图' })
 }
 
 const formatCoverTime = (tsSeconds) => {
@@ -1274,16 +1247,22 @@ const showSnsCountMismatchHint = computed(() => {
   return cached > 0 && shown > 0 && !hasMore.value && !isLoading.value && shown < cached
 })
 
-const filteredSnsUsers = computed(() => {
-  const q = String(snsUserQuery.value || '').trim().toLowerCase()
+const filterSnsUsers = (query) => {
+  const q = String(query || '').trim().toLowerCase()
   const list = visibleSnsUsers.value
   if (!q) return list
+  const pinyin = /^[a-z]+$/.test(q)
   return list.filter((u) => {
     const uname = String(u?.username || '').toLowerCase()
     const dn = String(u?.displayName || '').toLowerCase()
-    return uname.includes(q) || dn.includes(q)
+    if (uname.includes(q) || dn.includes(q)) return true
+    return pinyin && u.pinyinForms?.some(([initials, full, starts]) =>
+      initials.includes(q) || starts.some(start => full.startsWith(q, start))
+    )
   })
-})
+}
+
+const filteredSnsUsers = computed(() => filterSnsUsers(snsUserQuery.value))
 
 const renderedSnsUsers = computed(() => {
   return filteredSnsUsers.value.slice(0, Math.max(SNS_USER_RENDER_BATCH, snsUserRenderLimit.value))
@@ -1579,16 +1558,7 @@ const exportSelectedCount = computed(() => {
   return exportSelectedUsernameSet.value.size
 })
 
-const exportFilteredSnsUsers = computed(() => {
-  const q = String(exportSearchQuery.value || '').trim().toLowerCase()
-  const list = visibleSnsUsers.value
-  if (!q) return list
-  return list.filter((item) => {
-    const username = String(item?.username || '').toLowerCase()
-    const displayName = String(item?.displayName || '').toLowerCase()
-    return username.includes(q) || displayName.includes(q)
-  })
-})
+const exportFilteredSnsUsers = computed(() => filterSnsUsers(exportSearchQuery.value))
 
 const exportContactVirtualStartIndex = computed(() => {
   const maximumStart = Math.max(0, exportFilteredSnsUsers.value.length - 1)
@@ -2817,7 +2787,7 @@ const getSnsMediaUrl = (post, m, idx, rawUrl, options = {}) => {
         if (md5) parts.set('md5', md5)
         if (selectedSource.variant === 'full') parts.set('variant', 'full')
         // 修改后端媒体匹配逻辑时递增版本号，避免浏览器复用旧的错误缓存。
-        parts.set('v', '15')
+        parts.set('v', '16')
         parts.set('url', raw)
         return `${apiBase}/sns/media?${parts.toString()}`
       }
@@ -3140,57 +3110,27 @@ const getLivePhotoVideoSrc = (post, m, idx = 0) => {
 }
 
 // 图片预览
-const previewCtx = ref(null) // { post, media, idx }
-const PREVIEW_IMAGE_MIN_SCALE = 0.25
-const PREVIEW_IMAGE_MAX_SCALE = 8
-const PREVIEW_IMAGE_WHEEL_STEP = 1.18
-const previewImageScale = ref(1)
+const previewCtx = ref(null) // { post, media, idx, gallery? }
+const previewCount = computed(() => previewCtx.value?.gallery?.length || 1)
+const {
+  previewImageTransformStyle, resetPreviewImageTransform, onPreviewImageWheel,
+  startPreviewDrag, movePreviewDrag, endPreviewDrag,
+} = useImagePreviewTransform()
+const onPreviewWheel = event => {
+  if (!previewIsVideo.value) onPreviewImageWheel(event)
+}
 const previewImageUseThumbFallback = ref(false)
 
 const previewSrc = computed(() => {
   const ctx = previewCtx.value
   if (!ctx) return ''
+  if (ctx.media.noteSrc) return ctx.media.noteSrc
+  if (previewImageUseThumbFallback.value && ctx.post?.type === 7) {
+    return getSnsMediaUrl(ctx.post, ctx.media, 0, ctx.media.url)
+  }
   if (previewImageUseThumbFallback.value) return getMediaThumbSrc(ctx.post, ctx.media, ctx.idx)
   return getMediaPreviewSrc(ctx.post, ctx.media, ctx.idx)
 })
-
-const previewImagePercent = computed(() => Math.round(previewImageScale.value * 100))
-
-const previewImageTransformStyle = computed(() => ({
-  transform: `scale(${previewImageScale.value})`,
-  transformOrigin: 'center center',
-  transition: 'transform 120ms ease-out',
-  cursor: previewImageScale.value > 1 ? 'zoom-out' : 'zoom-in'
-}))
-
-const setPreviewImageScale = (value) => {
-  const n = Number(value)
-  if (!Number.isFinite(n)) return
-  previewImageScale.value = Math.min(PREVIEW_IMAGE_MAX_SCALE, Math.max(PREVIEW_IMAGE_MIN_SCALE, n))
-}
-
-const resetPreviewImageTransform = () => {
-  previewImageScale.value = 1
-}
-
-const zoomPreviewImageBy = (factor) => {
-  setPreviewImageScale(previewImageScale.value * Number(factor || 1))
-}
-
-const zoomPreviewImageIn = () => {
-  zoomPreviewImageBy(PREVIEW_IMAGE_WHEEL_STEP)
-}
-
-const zoomPreviewImageOut = () => {
-  zoomPreviewImageBy(1 / PREVIEW_IMAGE_WHEEL_STEP)
-}
-
-const onPreviewWheel = (e) => {
-  if (previewIsVideo.value) return
-  const direction = Number(e?.deltaY || 0) > 0 ? -1 : 1
-  const steps = Math.max(1, Math.min(6, Math.ceil(Math.abs(Number(e?.deltaY || 0)) / 120)))
-  zoomPreviewImageBy(Math.pow(PREVIEW_IMAGE_WHEEL_STEP, direction * steps))
-}
 
 const onPreviewImageError = () => {
   if (previewImageUseThumbFallback.value) return
@@ -3220,7 +3160,7 @@ const previewVideoPoster = computed(() => {
   const ctx = previewCtx.value
   if (!ctx) return ''
   if (Number(ctx.media?.type || 0) !== 6) return ''
-  return getMediaThumbSrc(ctx.post, ctx.media, ctx.idx) || ''
+  return ctx.media.notePoster || getMediaThumbSrc(ctx.post, ctx.media, ctx.idx) || ''
 })
 
 const previewVideoSrc = computed(() => {
@@ -3228,6 +3168,7 @@ const previewVideoSrc = computed(() => {
   if (!ctx) return ''
   if (Number(ctx.media?.type || 0) !== 6) return ''
 
+  if (ctx.media.noteSrc) return ctx.media.noteSrc
   const local = getSnsVideoUrl(ctx.post?.id, ctx.media?.id)
   const remote = getSnsRemoteVideoSrc(ctx.post, ctx.media)
   const raw = upgradeTencentHttps(String(ctx.media?.url || '').trim())
@@ -3339,7 +3280,7 @@ const openVideoPreview = (post, m, idx = 0) => {
   previewImageUseThumbFallback.value = false
   activeLivePhotoKey.value = ''
 
-  const local = getSnsVideoUrl(post?.id, m?.id)
+  const local = m?.noteSrc || getSnsVideoUrl(post?.id, m?.id)
   const remote = getSnsRemoteVideoSrc(post, m)
   const raw = upgradeTencentHttps(String(m?.url || '').trim())
 
@@ -3356,6 +3297,13 @@ const onPreviewVideoError = () => {
   const ctx = previewCtx.value
   if (!ctx) return
   if (Number(ctx.media?.type || 0) !== 6) return
+  if (ctx.media.notePoster) {
+    // The preview may be opened before the inline video has finished probing.
+    const poster = { ...ctx.media, type: 2, noteSrc: ctx.media.notePoster, thumbnailOnly: true }
+    ctx.gallery[ctx.idx] = poster
+    onMediaClick(ctx.post, poster, ctx.idx, ctx.gallery)
+    return
+  }
 
   const current = String(previewVideoMode.value || '').toLowerCase()
   if (current === 'local') previewVideoTried.local = true
@@ -3387,18 +3335,19 @@ const closeImagePreview = () => {
   document.body.style.overflow = ''
 }
 
-const onMediaClick = (post, m, idx = 0) => {
+const onMediaClick = (post, m, idx = 0, gallery = post.media) => {
   if (!process.client) return
-  const mt = Number(m?.type || 0)
+  if (Number(m?.type) === 6) openVideoPreview(post, m, idx)
+  else openImagePreview(post, m, idx)
+  previewCtx.value.gallery = gallery
+}
 
-  // 视频点击逻辑
-  if (mt === 6) {
-    openVideoPreview(post, m, idx)
-    return
-  }
-
-  // 图片：打开预览
-  openImagePreview(post, m, idx)
+const movePreview = step => {
+  const ctx = previewCtx.value
+  if (!ctx?.gallery) return
+  const idx = ctx.idx + step
+  const media = ctx.gallery[idx]
+  if (media) onMediaClick(ctx.post, media, idx, ctx.gallery)
 }
 
 const formatRelativeTime = (tsSeconds) => {
@@ -3689,10 +3638,7 @@ const loadPosts = async ({ reset }) => {
 
     if (reset) {
       posts.value = nextItems
-      coverData.value = resp?.cover || null
-      const cs = Array.isArray(resp?.covers) ? resp.covers : []
-      covers.value = cs.length > 0 ? cs : (resp?.cover ? [resp.cover] : [])
-      coverIndex.value = 0
+      activeCover.value = resp?.cover || resp?.covers?.[0] || null
     } else {
       posts.value = [...posts.value, ...nextItems]
     }
@@ -3917,12 +3863,7 @@ const mergeVisiblePostsWindow = async (windowRange = getSnsVisibleReconcileWindo
     }
     if (resp?.hasMore) hasMore.value = true
 
-    if (scanOffset === 0) coverData.value = resp?.cover || coverData.value
-    const nextCovers = Array.isArray(resp?.covers) ? resp.covers : []
-    if (scanOffset === 0 && nextCovers.length > 0) {
-      covers.value = nextCovers
-      coverIndex.value = Math.min(coverIndex.value, nextCovers.length - 1)
-    }
+    if (scanOffset === 0) activeCover.value = resp?.cover || resp?.covers?.[0] || activeCover.value
     await restoreSnsScrollAnchor(anchor)
     scheduleSnsVisibleWindowUpdate()
     return true
@@ -4445,6 +4386,12 @@ const onGlobalClick = () => {
 
 const onGlobalKeyDown = (e) => {
   if (!process.client) return
+  if (previewCount.value > 1 && !e.altKey && !e.ctrlKey && !e.metaKey &&
+      (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    e.preventDefault()
+    movePreview(e.key === 'ArrowLeft' ? -1 : 1)
+    return
+  }
   if (String(e?.key || '') === 'Escape') {
     if (exportModalOpen.value) {
       closeExportModal()

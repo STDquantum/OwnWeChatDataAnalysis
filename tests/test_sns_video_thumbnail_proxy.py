@@ -27,7 +27,7 @@ class TestSnsVideoThumbnailProxy(unittest.TestCase):
         self.assertIn("const isVideo = Number(value.type || 0) === 6", source)
         self.assertRegex(source, re.compile(r"key: isVideo[\s\S]{0,120}value\.videoKey"))
         self.assertIn("const key = String(selectedSource.key || '').trim()", media_url_block)
-        self.assertIn("parts.set('v', '15')", media_url_block)
+        self.assertIn("parts.set('v', '16')", media_url_block)
 
     def test_video_without_thumbnail_uses_placeholder_instead_of_image_route(self):
         page = (ROOT / "frontend" / "pages" / "sns.vue").read_text(encoding="utf-8")

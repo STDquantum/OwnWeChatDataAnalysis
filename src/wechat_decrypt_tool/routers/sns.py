@@ -29,6 +29,8 @@ from ..logging_config import get_logger
 from ..source_fallback import build_source_fallback_meta, normalize_data_source
 from ..media_helpers import _read_and_maybe_decrypt_media, _resolve_account_wxid_dir
 from ..path_fix import PathFixRoute
+from ..sns_note import parse_note, resolve_note_media
+from .chat_contacts import _build_contact_pinyin_search_forms, _matches_pinyin_keyword
 from ..wechat_image_proxy import proxy_wechat_image
 from ..perf_trace import create_perf_trace
 from .. import sns_media as _sns_media
@@ -327,6 +329,12 @@ def _decode_sns_text_blob(value: Any) -> str:
     - base64 string (same)
     """
 
+    def unwrap_xml(text: str) -> str:
+        # ElementTree handles inline entities. Decoding them first turns
+        # literal text like &lt;b&gt; in a note into markup.
+        text = text.strip()
+        return text if text.startswith("<") else html.unescape(text)
+
     if value is None:
         return ""
 
@@ -341,8 +349,7 @@ def _decode_sns_text_blob(value: Any) -> str:
             s = raw.decode("utf-8", errors="ignore")
         except Exception:
             s = ""
-        s = html.unescape(str(s or "").strip())
-        return s if _looks_like_xml_text(s) else (str(s or "").strip())
+        return unwrap_xml(s)
 
     if isinstance(value, (bytes, bytearray)):
         raw = bytes(value)
@@ -355,15 +362,14 @@ def _decode_sns_text_blob(value: Any) -> str:
             s = raw.decode("utf-8", errors="ignore")
         except Exception:
             s = ""
-        s = html.unescape(str(s or "").strip())
-        return s if _looks_like_xml_text(s) else (str(s or "").strip())
+        return unwrap_xml(s)
 
     try:
         text = str(value or "")
     except Exception:
         return ""
 
-    text = html.unescape(text.strip())
+    text = unwrap_xml(text)
     if not text:
         return ""
 
@@ -371,7 +377,7 @@ def _decode_sns_text_blob(value: Any) -> str:
         return text
 
     def _accept_xml(decoded: str) -> str:
-        s2 = html.unescape(str(decoded or "").strip())
+        s2 = unwrap_xml(decoded or "")
         return s2 if _looks_like_xml_text(s2) else ""
 
     # Hex string (optionally prefixed with 0x)
@@ -590,6 +596,12 @@ def _parse_timeline_xml(xml_text: str, fallback_username: str) -> dict[str, Any]
     # --- 提取内容类型 ---
     post_type = _safe_int(_find_text(".//ContentObject/type", ".//type"))
     out["type"] = post_type
+
+    if post_type == 26:
+        out["title"] = _find_text(".//ContentObject/title")
+        node = root.find(".//ContentObject/noteinfo")
+        if node is not None:
+            out["note"] = parse_note(node)
 
     # --- 如果是公众号文章 (Type 3) ---
     if post_type == 3:
@@ -1207,8 +1219,11 @@ def _resolve_sns_cached_image_path(
     height: int,
     idx: int,
     total_size: int = 0,
+    expected_md5: str = "",
 ) -> Optional[str]:
-    """根据朋友圈动态和媒体元数据尽力匹配本地图片缓存。"""
+    """时间和大小仅用于筛选旧缓存候选，必须用内容摘要确认图片归属。"""
+    if not re.fullmatch(r"[a-f0-9]{32}", expected_md5):
+        return None
     total_size_i = int(total_size or 0)
     must_match_size = width > 0 and height > 0
     if (not must_match_size) and total_size_i <= 0:
@@ -1263,33 +1278,16 @@ def _resolve_sns_cached_image_path(
             candidates = close_candidates
     candidates = candidates[:128]
 
-    matched: list[tuple[int, float, str]] = []
-    for _stat_size_diff, diff, pstr in candidates:
+    for _stat_size_diff, _diff, pstr in candidates:
         try:
             p = Path(pstr)
             payload, media_type = _read_and_maybe_decrypt_media(p, account_dir)
             if not payload or not str(media_type or "").startswith("image/"):
                 continue
-            if must_match_size:
-                w0, h0 = _image_size_from_bytes(payload, str(media_type or ""))
-                if (w0, h0) != (width, height):
-                    continue
-            size_diff = abs(len(payload) - total_size_i) if total_size_i > 0 else 0
-            matched.append((int(size_diff), float(diff), pstr))
+            if hashlib.md5(payload).hexdigest() == expected_md5:
+                return pstr
         except Exception:
             continue
-
-    if not matched:
-        return None
-    if must_match_size:
-        matched.sort(key=lambda x: (x[0], x[1], x[2]))
-        if total_size_i > 0:
-            return matched[0][2]
-        idx0 = max(0, int(idx or 0))
-        return matched[idx0][2] if idx0 < len(matched) else None
-    if total_size_i > 0:
-        matched.sort(key=lambda x: (x[0], x[1], x[2]))
-        return matched[0][2]
     return None
 
 
@@ -1834,6 +1832,7 @@ def list_sns_timeline(
                     "title": parsed2.get("title", ""),
                     "contentUrl": parsed2.get("contentUrl", ""),
                     "finderFeed": parsed2.get("finderFeed", {}),
+                    **({"note": parsed2["note"]} if "note" in parsed2 else {}),
                     "finderLive": parsed2.get("finderLive", {}),
                     "official": official2,
                 }
@@ -2036,8 +2035,12 @@ def list_sns_users(
     items: list[dict[str, Any]] = []
     for uname, display, post_count in cached_items:
         if kw and kw not in uname.lower() and kw not in display.lower():
-            continue
-        items.append({"username": uname, "displayName": display, "postCount": post_count})
+            if not (kw.isascii() and kw.isalpha() and _matches_pinyin_keyword(display, kw)):
+                continue
+        items.append({
+            "username": uname, "displayName": display, "postCount": post_count,
+            "pinyinForms": _build_contact_pinyin_search_forms(display) if not display.isascii() else (),
+        })
         if len(items) >= lim:
             break
 
@@ -2478,6 +2481,32 @@ def _sns_media_payload_trace_fields(payload: bytes, media_type: str) -> dict[str
     }
 
 
+@router.get("/api/sns/note_media", summary="按朋友圈和笔记条目读取本地附件")
+def get_sns_note_media(post_id: int, index: int, account: Optional[str] = None, thumbnail: bool = False):
+    account_dir = _resolve_account_dir(account)
+    if not 0 <= post_id < 2**64 or index < 0:
+        raise HTTPException(400, "无效的笔记条目")
+    tid = post_id if post_id < 2**63 else post_id - 2**64
+    db = account_dir / "sns.db"
+    if not db.is_file():
+        raise HTTPException(404, "未找到朋友圈数据库")
+    conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        row = conn.execute("SELECT content FROM SnsTimeLine WHERE tid = ?", (tid,)).fetchone()
+    finally:
+        conn.close()
+    note = _parse_timeline_xml(row[0], "").get("note", {}) if row else {}
+    items = note.get("items", [])
+    if index >= len(items):
+        raise HTTPException(404, "未找到笔记条目")
+    result = resolve_note_media(_resolve_account_wxid_dir(account_dir), items[index],
+                                thumbnail=thumbnail, body_md5=note.get("bodyMd5", ""))
+    if not result:
+        raise HTTPException(404, "本地未缓存此笔记附件")
+    path, mime = result
+    return FileResponse(path, media_type=mime, headers={"X-Content-Type-Options": "nosniff"})
+
+
 @router.get("/api/sns/media", summary="获取朋友圈图片（本地缓存优先）")
 async def get_sns_media(
         account: Optional[str] = None,
@@ -2675,7 +2704,7 @@ async def get_sns_media(
                 local_path = ""
                 trace("local-md5:error", errorType=type(exc).__name__)
 
-        # 3) 旧版启发式匹配：发布时间、尺寸、文件大小和同尺寸组内序号。
+        # 3) 旧缓存只能按内容摘要确认，不能凭同尺寸和相近时间猜图。
         if not local_path:
             try:
                 # 启发式匹配需要枚举和解密候选文件，放到有界后台线程，
@@ -2688,6 +2717,7 @@ async def get_sns_media(
                     height=int(height or 0),
                     idx=max(0, int(idx or 0)),
                     total_size=int(total_size or 0),
+                    expected_md5=md5_norm,
                 ) or ""
                 matched_by = "local-heuristic" if local_path else ""
                 trace(
@@ -2711,6 +2741,10 @@ async def get_sns_media(
                     Path(local_path),
                     account_dir,
                 )
+                # The cached path can outlive its file if WeChat replaces it.
+                if matched_by == "local-heuristic" and payload and hashlib.md5(payload).hexdigest() != md5_norm:
+                    trace("local-heuristic:rejected", reason="digest-mismatch")
+                    payload = b""
                 if payload and str(local_media_type or "").startswith("image/"):
                     resp = Response(content=payload, media_type=str(local_media_type or "image/jpeg"))
                     resp.headers["Cache-Control"] = "public, max-age=31536000"

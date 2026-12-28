@@ -38,6 +38,7 @@ from .chat_export_service import (  # pylint: disable=protected-access
 )
 
 # Reuse SNS timeline/local cache helpers.
+from .sns_note import resolve_note_media
 from .routers.sns import (  # pylint: disable=protected-access
     _extract_mp_biz_from_url,
     _extract_sns_video_key,
@@ -997,7 +998,16 @@ def _guess_official_name_from_title(title: str) -> str:
     return str(m.group(1) or "").strip() if m and m.group(1) else ""
 
 
+def _note_text(post: dict[str, Any]) -> str:
+    return "\n".join(
+        item["text"] if item["kind"] == "text" else f'[{item["label"]}]'
+        for item in (post.get("note") or {}).get("items", [])
+    )
+
+
 def _format_moment_type_label(post: dict[str, Any]) -> str:
+    if post.get("note"):
+        return "微信笔记"
     try:
         t = int(post.get("type") or 0)
     except Exception:
@@ -1216,6 +1226,8 @@ def _load_sns_export_snapshot(
         resolved_likes = _resolve_sns_like_names(parsed.get("likes") or [], contact_db_path, parsed.get("likeNicknames"), like_contacts)
         resolved_comments = _resolve_sns_comment_names(parsed.get("comments") or [], contact_db_path, like_contacts)
         fingerprint_data = content_xml.encode("utf-8", errors="replace")
+        if parsed.get("note"):
+            fingerprint_data += b"\0sns-note-v3"
         if resolved_likes:
             fingerprint_data += b"\0sns-like-names\0" + json.dumps(resolved_likes, ensure_ascii=False).encode("utf-8")
         if resolved_comments:
@@ -1236,6 +1248,7 @@ def _load_sns_export_snapshot(
             "title": parsed.get("title", ""),
             "contentUrl": parsed.get("contentUrl", ""),
             "finderFeed": parsed.get("finderFeed", {}),
+            **({"note": parsed["note"]} if "note" in parsed else {}),
             "finderLive": parsed.get("finderLive", {}),
             "official": official,
             # Include display names so incremental exports notice remark changes.
@@ -2406,6 +2419,8 @@ class SnsExportManager:
                 lines.append(content_desc)
             if title0:
                 lines.append(f"标题: {title0}")
+            if post.get("note"):
+                lines.extend(["笔记正文:", _note_text(post)])
             if content_url:
                 lines.append(f"链接: {content_url}")
             if location:
@@ -2658,6 +2673,45 @@ class SnsExportManager:
                 return ""
             return '<div class="mt-2 grid grid-cols-3 gap-1 max-w-[360px]">' + "".join(cells) + "</div>"
 
+        def render_note_html(zf: zipfile.ZipFile, post: dict[str, Any]) -> str:
+            note = post["note"]
+            title = _esc_text(post.get("title") or "无标题笔记")
+            media = post.get("media") or []
+            cover = export_image_to_zip(zf=zf, post=post, media=media[0], idx=0, prefer_thumb=True) if media else ""
+            parts = ['<details class="mt-2 p-2 rounded-sm bg-[#F7F7F7]"><summary style="cursor:pointer">']
+            if cover:
+                parts.append(f'<img src="{_esc_attr(cover)}" alt="" style="display:inline-block;width:48px;height:48px;object-fit:cover;vertical-align:middle"> ')
+            parts.append(f'{title} · {note["imageCount"]} 张图片 · {note["videoCount"]} 段视频</summary>')
+            for item in note["items"]:
+                should_cancel()
+                if item["kind"] == "text":
+                    parts.append('<p class="mt-2 whitespace-pre-wrap break-words">' + render_text_with_emojis(item["text"]) + '</p>')
+                    continue
+                label = _esc_text(item["label"])
+                result = resolve_note_media(wxid_dir, item, body_md5=note.get("bodyMd5", "")) if use_cache else None
+                if not result and use_cache and item["kind"] == "video":
+                    result = resolve_note_media(wxid_dir, item, thumbnail=True, body_md5=note.get("bodyMd5", ""))
+                if not result:
+                    parts.append(f'<p class="mt-2 text-gray-500">[{label} · 未导出附件]</p>')
+                    continue
+                path, mime = result
+                video = mime == "video/mp4"
+                ext = ".mp4" if video else _mime_to_ext(mime)
+                cache_key = hashlib.sha256(f'notes/{item["fullmd5"]}/{item["thumbfullmd5"]}/{path.stat().st_size}'.encode()).hexdigest()
+                arc = f"media/notes/{cache_key}{ext}"
+                if arc not in written:
+                    zf.write(str(path), arcname=arc, compress_type=zipfile.ZIP_STORED)
+                    written.add(arc)
+                    with self._lock:
+                        job.progress.media_copied += 1
+                if video:
+                    parts.append(f'<video controls preload="metadata" style="max-width:100%" src="{arc}"></video>')
+                else:
+                    parts.append(f'<img loading="lazy" style="max-width:100%" src="{arc}" alt="{_esc_attr(item["label"])}">')
+                    if item["kind"] == "video":
+                        parts.append(f'<p class="text-xs text-gray-500">{label} · 仅缩略图</p>')
+            return "".join(parts) + "</details>"
+
         def render_post_html(*, zf: zipfile.ZipFile, post: dict[str, Any]) -> str:
             pid = str(post.get("id") or "").strip()
             uname = str(post.get("username") or "").strip()
@@ -2745,7 +2799,9 @@ class SnsExportManager:
                     + "</div>"
                 )
 
-            if post_type == 3:
+            if post.get("note"):
+                out.append(render_note_html(zf, post))
+            elif post_type == 3:
                 # Official account article card (matches `sns.vue` layout).
                 content_url = str(post.get("contentUrl") or "").strip()
                 title0 = str(post.get("title") or "").strip()
@@ -3405,11 +3461,11 @@ class SnsExportManager:
                                     str(post.get("createTimeText") or post.get("createTime") or ""),
                                     str(post.get("id") or post.get("tid") or ""),
                                     str(post.get("momentTypeLabel") or ""),
-                                    str(post.get("contentDesc") or ""),
+                                    "\n".join(filter(None, [str(post.get("contentDesc") or ""), _note_text(post)])),
                                     str(post.get("title") or ""),
                                     str(post.get("contentUrl") or ""),
                                     str(post.get("location") or ""),
-                                    str(len(media)),
+                                    str(post["note"]["imageCount"] + post["note"]["videoCount"] if post.get("note") else len(media)),
                                     "、".join(str(value or "").strip() for value in likes if str(value or "").strip()),
                                     json.dumps(comments, ensure_ascii=False, default=str),
                                     json.dumps(post, ensure_ascii=False, default=str, sort_keys=True),

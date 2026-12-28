@@ -293,6 +293,13 @@ const showSidebar = computed(() => {
   min-height: 100%;
 }
 
+/* Keep zoomed media and its backdrop below the desktop window controls. */
+.media-preview-overlay {
+  position: fixed;
+  inset: var(--desktop-titlebar-height, 0px) 0 0;
+  overflow: hidden;
+}
+
 .theme-app-shell {
   background: var(--app-shell-bg);
 }

@@ -135,7 +135,7 @@
       </main>
     </div>
 
-    <div v-if="preview.kind" class="favorite-preview" role="dialog" aria-modal="true" aria-label="媒体预览" @click.self="closePreview">
+    <div v-if="preview.kind" class="media-preview-overlay favorite-preview" role="dialog" aria-modal="true" aria-label="媒体预览" @click.self="closePreview">
       <button type="button" class="favorite-preview__close" title="关闭预览" aria-label="关闭预览" @click="closePreview">
         <i class="fa-solid fa-xmark" aria-hidden="true"></i>
       </button>
@@ -708,7 +708,7 @@ onBeforeUnmount(() => {
 .favorite-sender-line span { overflow: hidden; color: var(--wx-text-muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .favorite-message-head time { flex: 0 0 auto; color: var(--wx-text-muted); font-size: 10px; font-variant-numeric: tabular-nums; }
 .favorite-content-stack { display: flex; max-width: 100%; align-items: flex-start; flex-direction: column; gap: 7px; }
-.favorite-preview { position: fixed; z-index: 12500; inset: 0; display: grid; place-items: center; padding: 50px; background: rgba(0, 0, 0, 0.82); }
+.favorite-preview { z-index: 12500; display: grid; place-items: center; padding: 50px; background: rgba(0, 0, 0, 0.82); }
 .favorite-preview img,
 .favorite-preview video { display: block; max-width: min(1100px, 94vw); max-height: 90vh; object-fit: contain; }
 .favorite-preview__close { position: absolute; top: 18px; right: 18px; display: grid; width: 38px; height: 38px; place-items: center; border: 0; border-radius: 50%; color: #fff; background: rgba(255, 255, 255, 0.14); cursor: pointer; }

@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import sys
 import unittest
 from contextlib import ExitStack
@@ -49,6 +50,7 @@ class TestSnsMediaRouteWeFlowDefault(unittest.TestCase):
                                         width=1,
                                         height=1,
                                         url="https://mmsns.qpic.cn/sns/test/0",
+                                        md5=hashlib.md5(payload).hexdigest(),
                                         key="123",
                                         token="tkn",
                                         use_cache=1,
@@ -182,6 +184,23 @@ class TestSnsMediaRouteWeFlowDefault(unittest.TestCase):
         self.assertEqual(alias_response.body, b"alias")
         self.assertFalse(remote.await_args_list[1].kwargs.get("force_original", False))
 
+    def test_nearby_same_size_images_require_verified_content(self):
+        with TemporaryDirectory() as td:
+            wrong, right = Path(td) / "wrong", Path(td) / "right"
+            wrong.write_bytes(b"\xff\xd8\xffwrong")
+            right.write_bytes(b"\xff\xd8\xffright")
+            args = dict(account_dir_str=td, create_time=100, width=1920, height=2560, idx=0, total_size=8)
+            with (
+                mock.patch.object(sns, "_resolve_account_wxid_dir", return_value=Path(td)),
+                mock.patch.object(sns, "_sns_img_time_index", return_value=([100, 101], [str(wrong), str(right)])),
+                mock.patch.object(sns, "_read_and_maybe_decrypt_media",
+                                  side_effect=lambda path, _: (path.read_bytes(), "image/jpeg")),
+            ):
+                self.assertIsNone(sns._resolve_sns_cached_image_path(**args))
+                self.assertIsNone(sns._resolve_sns_cached_image_path(**args, expected_md5="0" * 32))
+                digest = hashlib.md5(right.read_bytes()).hexdigest()
+                self.assertEqual(sns._resolve_sns_cached_image_path(**args, expected_md5=digest), str(right))
+
     def test_heuristic_rejects_cache_files_far_from_post_time(self):
         with TemporaryDirectory() as td:
             account_dir = Path(td) / "acc"
@@ -210,6 +229,7 @@ class TestSnsMediaRouteWeFlowDefault(unittest.TestCase):
                             height=1080,
                             idx=0,
                             total_size=108713,
+                            expected_md5="0" * 32,
                         )
 
         self.assertIsNone(resolved)
@@ -269,6 +289,7 @@ class TestSnsMediaRouteWeFlowDefault(unittest.TestCase):
                         height=480,
                         total_size=len(payload),
                         idx=3,
+                        md5=hashlib.md5(payload).hexdigest(),
                         post_id="post-42",
                         media_id="media-7",
                         post_type=1,
