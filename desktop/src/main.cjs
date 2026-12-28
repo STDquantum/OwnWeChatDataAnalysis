@@ -2822,6 +2822,26 @@ app.on("activate", () => {
   requestMainWindow("activate");
 });
 
+// A duplicate launch quits immediately and must leave the primary instance's backend alone.
+const reusedPort = parsePort(process.env.WECHAT_TOOL_REUSED_PORT);
+if (gotSingleInstanceLock && !app.isPackaged && process.platform === "win32" && reusedPort) {
+  const manageBackend = (...args) => spawnSync(
+    path.join(repoRoot(), ".venv", "Scripts", "python.exe"),
+    [path.join(__dirname, "../scripts/reused_backend.py"), String(reusedPort), ...args],
+    { windowsHide: true, encoding: "utf8", timeout: 4000 }
+  );
+  const probe = manageBackend();
+  const identity = probe.stdout?.trim();
+  if (probe.status === 0 && identity) {
+    app.once("will-quit", () => {
+      const result = manageBackend(identity);
+      logMain(result.status === 0 ? "已关闭复用的后端" : "复用后端已变化或无法关闭");
+    });
+  } else {
+    logMain("无法确认复用后端属于当前项目，退出时保留该进程");
+  }
+}
+
 app.on("will-quit", () => {
   try {
     globalShortcut.unregisterAll();

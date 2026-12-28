@@ -2,6 +2,7 @@ const http = require("http");
 const net = require("net");
 const path = require("path");
 const { spawn, spawnSync } = require("child_process");
+const { isBackendHealthResponse } = require("../src/backend-startup.cjs");
 const repoRoot = path.resolve(__dirname, "..", "..");
 const frontendDir = path.join(repoRoot, "frontend");
 const desktopDir = path.join(repoRoot, "desktop");
@@ -62,6 +63,26 @@ async function choosePort({ label, envName, preferredPort, host, searchLimit = 2
   throw new Error(`未找到可用的${label}端口（起始 ${startPort}）`);
 }
 
+async function resolveBackend(preferredPort, localBackend) {
+  const host = "127.0.0.1";
+  if (localBackend && preferredPort && !(await isPortAvailable(preferredPort, host))) {
+    try {
+      const response = await fetch(`http://${host}:${preferredPort}/api/health`, {
+        redirect: "error",
+        signal: AbortSignal.timeout(3000),
+      });
+      if (isBackendHealthResponse({ statusCode: response.status, body: await response.text() })) {
+        return { port: preferredPort, reuse: true };
+      }
+    } catch {
+      // An occupied port alone does not identify the backend.
+    }
+    throw new Error(`端口 ${preferredPort} 已被占用，未检测到可复用的健康后端。请检查占用进程或更换端口。`);
+  }
+  const port = await choosePort({ label: "后端", envName: "WECHAT_TOOL_PORT", preferredPort, host });
+  return { port, reuse: false };
+}
+
 function httpReady(url) {
   return new Promise((resolve) => {
     const req = http.get(url, (res) => {
@@ -120,12 +141,9 @@ async function main() {
     preferredPort: requestedFrontendPort,
     host: frontendHost,
   });
-  const backendPort = await choosePort({
-    label: "后端",
-    envName: "WECHAT_TOOL_PORT",
-    preferredPort: requestedBackendPort,
-    host: "127.0.0.1",
-  });
+  const localBackend = process.argv.includes("--local-backend");
+  const { port: backendPort, reuse } = await resolveBackend(requestedBackendPort, localBackend);
+  if (reuse) log(`复用已运行的后端（端口 ${backendPort}），桌面退出时将尝试关闭本项目后端`);
   const startUrl = `http://${frontendHost}:${frontendPort}`;
 
   log(`frontend=${startUrl}`);
@@ -153,6 +171,21 @@ async function main() {
   process.on("SIGINT", () => shutdown(130));
   process.on("SIGTERM", () => shutdown(143));
 
+  if (localBackend && !reuse) {
+    const python = path.join(repoRoot, ".venv", "Scripts", "python.exe");
+    const backend = spawnLogged(python, ["main.py"],
+      { cwd: repoRoot, env: sharedEnv, shell: false }, "[backend]");
+    children.add(backend);
+    backend.once("error", (err) => {
+      log(err.message);
+      shutdown(1);
+    });
+    backend.once("exit", (code, signal) => {
+      log(`backend exited code=${code} signal=${signal}`);
+      shutdown(1);
+    });
+  }
+
   // 复用启动脚本的 Node，避免系统 npm 的脚本入口切回旧版 Node。
   const frontend = spawnLogged(process.execPath, [path.join(frontendDir, "node_modules", "@nuxt", "cli", "bin", "nuxi.mjs"), "dev"],
     { cwd: frontendDir, env: sharedEnv, shell: false }, "[frontend]");
@@ -162,7 +195,13 @@ async function main() {
     shutdown(code == null ? 1 : code);
   });
 
-  await waitForUrl(startUrl, frontend, 60_000);
+  try {
+    await waitForUrl(startUrl, frontend, 60_000);
+  } catch (err) {
+    shutdown(1);
+    throw err;
+  }
+  if (shuttingDown) return;
   log("frontend is ready, starting Electron");
 
   const electron = spawnLogged(
@@ -170,7 +209,7 @@ async function main() {
     ["."],
     {
       cwd: desktopDir,
-      env: sharedEnv,
+      env: { ...sharedEnv, WECHAT_TOOL_REUSED_PORT: reuse ? String(backendPort) : "" },
       shell: false,
       // SW_HIDE propagates to Electron's first BrowserWindow on Windows.
       windowsHide: false,
@@ -178,13 +217,19 @@ async function main() {
     "[electron]"
   );
   children.add(electron);
+  electron.once("error", (err) => {
+    log(err.message);
+    shutdown(1);
+  });
   electron.once("exit", (code, signal) => {
     log(`electron exited code=${code} signal=${signal}`);
     shutdown(code == null ? 0 : code);
   });
 }
 
-main().catch((err) => {
+module.exports = { resolveBackend };
+
+if (require.main === module) main().catch((err) => {
   process.stderr.write(`[dev] ${err?.stack || err}\n`);
   process.exit(1);
 });

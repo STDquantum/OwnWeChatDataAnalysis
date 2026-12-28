@@ -63,25 +63,15 @@ uv sync --locked --extra voice-transcription
 
 安装后，在应用设置中下载并配置语音模型。
 
-### 2. 生成前端
+### 2. 启动桌面版
 
-```powershell
-npm --prefix frontend run generate
-```
+双击 `启动桌面版.bat`，或在项目根目录运行 `.\启动桌面版.bat`。无需提前生成静态前端。
 
-静态输出位于 `frontend/.output/public/`。源码、依赖或前端界面改动后，需要重新生成；运行中的桌面页面还需要重新打开才能加载新资源。
+脚本并行启动本地 WCE_FREE 后端（端口 10499）和 Nuxt 开发服务器（默认从 3000 开始寻找空闲端口），再用 Electron 打开开发页面。使用期间请保留终端窗口，退出桌面应用后脚本会停止本次启动的服务。
 
-### 3. 启动桌面版
-
-```powershell
-.\启动桌面版.bat
-```
-
-该脚本使用项目内 `.venv` 和 `desktop/node_modules`，在本机启动 WCE_FREE 后端并打开 Electron，使用 `127.0.0.1:10499`。如果端口已被占用，脚本会停止启动；退出桌面后会尝试关闭启动的后端窗口及其子进程。
+保存 Vue 模板或 CSS 后，桌面窗口会自动更新。部分改动会触发整页刷新，修改 Electron 主进程或 Python 后端仍需重启。开发页面通过 Nuxt 代理访问后端，涉及同源限制的功能请参阅下方“前后端分开开发”。
 
 打开后，可在应用中检测或选择本地数据、使用已有密钥解密，然后查看聊天及其他记录。读取已有解密副本时不需要打开微信；要看到微信后续收到的新消息，需要微信先把数据同步到本机。
-
-如果脚本提示缺少 Python、Electron 或静态界面，分别检查 `.venv/Scripts/python.exe`、`desktop/node_modules/electron/` 和 `frontend/.output/public/index.html`，然后重新执行对应安装或生成步骤。
 
 ### 密钥与手动 Hook
 
@@ -136,7 +126,7 @@ $env:PYTHONIOENCODING = 'utf-8'
 npm --prefix frontend run generate
 ```
 
-构建产物为 `frontend/.output/public/`，供上述后端或桌面源码运行使用。
+构建产物为 `frontend/.output/public/`，供后端挂载静态页面使用。
 
 ### Python wheel
 
@@ -180,7 +170,7 @@ npm --prefix frontend test
 
 **找不到原图或语音？** 媒体可能不在本机、缺少与账号匹配的图片密钥，或需要可选模型/解码组件。手动重新查找原图只读取微信本地保存的内容，不会联网下载。
 
-**端口被占用？** 桌面批处理使用 10499；先检查并关闭占用该端口的旧工具实例。若需更换端口，可修改批处理中的 `PORT` 设置。
+**端口被占用？** 桌面批处理默认使用 10499。如果该端口上的服务通过本项目的健康检查，脚本会直接复用它。主实例退出时会尝试关闭复用的后端，前提是它仍由当前项目目录中的同一个 `python main.py` 进程提供服务。最小化到托盘不会关闭后端。若健康检查失败，请检查占用进程或修改批处理中的 `WECHAT_TOOL_PORT`。
 
 ## 文档与致谢
 
