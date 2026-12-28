@@ -42,6 +42,8 @@
                 </svg>
               </button>
             </div>
+            <GlobalSearch v-if="!privacyMode" :account="selectedAccount || ''" :contacts="contacts"
+                          @locate="$emit('locate', $event)" />
 
             <select
               v-if="showSearchAccountSwitcher"
@@ -255,10 +257,13 @@
 import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useApi } from '~/composables/useApi'
 import { formatSessionListTime } from '~/lib/chat/formatters'
+import GlobalSearch from './GlobalSearch.vue'
+
 
 export default defineComponent({
   name: 'SessionListPanel',
-  emits: ['flatten', 'show-flatten'],
+  components: { GlobalSearch },
+  emits: ['flatten', 'show-flatten', 'locate'],
   props: {
     flatten: Object,
     flattenItems: Array,

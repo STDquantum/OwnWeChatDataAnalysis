@@ -1695,6 +1695,7 @@ def list_sns_timeline(
     usernames: Optional[str] = None,
     keyword: Optional[str] = None,
     source: str = "auto",
+    post_id: Optional[str] = None,
 ):
     if limit <= 0:
         raise HTTPException(status_code=400, detail="Invalid limit.")
@@ -1738,6 +1739,11 @@ def list_sns_timeline(
 
         filters: list[str] = []
         params: list[Any] = []
+
+        if post_id:
+            # Use the signed SQLite ID verbatim, without a JS Number conversion.
+            filters.append("tid = ?")
+            params.append(post_id)
 
         if users:
             placeholders = ",".join(["?"] * len(users))
@@ -1867,7 +1873,7 @@ def list_sns_timeline(
             "covers": covers_data,
         }
 
-    if requested_source == "decrypted":
+    if requested_source == "decrypted" or post_id:
         decrypted = _list_from_decrypted_sqlite()
         decrypted["source"] = "decrypted"
         decrypted.update(
@@ -2898,3 +2904,9 @@ async def get_sns_video(
         raise HTTPException(status_code=404, detail="Local video cache not found")
 
     return FileResponse(video_path, media_type="video/mp4")
+
+@router.get("/api/sns/global-search", summary="本地聊天与朋友圈全量搜索")
+def global_search(account: str, q: str = "", cursor: int = 0, scope: str = "all"):
+    from ..global_search import search
+    return search(_resolve_account_dir(account), _parse_timeline_xml, _sns_file_version,
+                  q, max(0, cursor), scope)

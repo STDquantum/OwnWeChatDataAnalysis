@@ -188,12 +188,17 @@
             />
 
 	          <div
-                v-for="(post, postIndex) in posts"
+                v-for="(post, postIndex) in displayedPosts"
                 :key="post.id"
                 class="bg-white rounded-sm px-4 py-4 mb-3"
+                :class="{ 'ring-2 ring-emerald-400': post === searchPost }"
                 :data-sns-post-index="postIndex"
                 :data-sns-post-id="String(post.id || post.tid || '')"
               >
+                <div v-if="post === searchPost" class="mb-3 flex justify-between text-sm text-emerald-700">
+                  搜索定位
+                  <button type="button" @click="searchPost = null">返回时间线</button>
+                </div>
 	            <div class="flex items-start gap-3" @contextmenu.prevent="openPostContextMenu($event, post)">
               <button type="button" @click.stop="openProfile($event, post.username, post.displayName)" class="block cursor-pointer text-left w-9 h-9 rounded-md overflow-hidden bg-gray-300 flex-shrink-0" :class="{ 'privacy-blur': privacyMode }">
                 <img
@@ -1151,6 +1156,10 @@ const privacyStore = usePrivacyStore()
 const { privacyMode } = storeToRefs(privacyStore)
 
 const posts = ref([])
+const searchPost = ref(null)
+const displayedPosts = computed(() => searchPost.value
+  ? [searchPost.value, ...posts.value.filter(post => post.id !== searchPost.value.id)]
+  : posts.value)
 // De-dupe across pages to tolerate slight offset drift when the backend filters/omits some rows.
 const seenPostIds = new Set()
 // NOTE: Backend `/api/sns/timeline` uses SQL OFFSET on the raw timeline rows.
@@ -2379,6 +2388,7 @@ const loadSnsUsers = async ({ preserveExisting = false } = {}) => {
 }
 
 const selectSnsUser = async (username) => {
+  searchPost.value = null
   const next = String(username || '').trim()
   if (selectedSnsUser.value === next) return
   selectedSnsUser.value = next
@@ -4234,7 +4244,24 @@ watch(
         activeLivePhotoKey.value = ''
         resetSnsMediaErrors()
         if (previewCtx.value) closeImagePreview()
+        searchPost.value = null
         await loadLocalSnsData()
+        const postId = String(route.query.post || '')
+        if (postId && route.query.account === v && selectedAccount.value === v) {
+          try {
+            const resp = await api.listSnsTimeline({ account: v, postId, source: 'decrypted', limit: 1 })
+            if (selectedAccount.value !== v || selectedSnsUser.value) return
+            const target = resp?.timeline?.[0]
+            if (!target || String(target.id) !== BigInt.asUintN(64, BigInt(postId)).toString()) {
+              throw new Error('missing')
+            }
+            searchPost.value = target
+            await nextTick()
+            timelineScrollEl.value?.querySelector('[data-sns-post-index="0"]')?.scrollIntoView({ block: 'start' })
+          } catch {
+            if (selectedAccount.value === v) syncWarning.value = '未找到这条朋友圈动态，请刷新后重试'
+          }
+        }
         await restoreSnsFullSyncStatus(String(v || ''))
         // 首屏就绪后建立事件连接；后端启动同步或重连差异由 ready 事件补齐。
         connectSnsEventStream()

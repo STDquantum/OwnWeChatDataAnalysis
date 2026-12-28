@@ -1,7 +1,7 @@
 <template>
   <div class="chat-page-shell relative h-screen w-full min-w-0 flex overflow-hidden">
     <SessionListPanel :state="chatState" :flatten="flatten" :flatten-items="flattenItems" :flatten-error="flattenError"
-      @flatten="openFlattenDialog(null)" @show-flatten="showFlatten" />
+      @flatten="openFlattenDialog(null)" @show-flatten="showFlatten" @locate="locateFlattenMessage" />
     <FlattenDialog v-if="flattenOpen" :account="selectedAccount" :contacts="contacts"
       :initial="selectedContact?.username" :privacy="privacyMode" :config="editingFlatten" :revision="contactChangeSeq"
       :items="flattenItems" @close="flattenOpen = false" @apply="applyFlatten" @remove="removeFlatten" />

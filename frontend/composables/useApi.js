@@ -420,6 +420,7 @@ export const useApi = () => {
     }
     if (params && params.keyword) query.set('keyword', params.keyword)
     if (params && params.source) query.set('source', params.source)
+    if (params?.postId) query.set('post_id', String(params.postId))
     const url = '/sns/timeline' + (query.toString() ? `?${query.toString()}` : '')
     return await request(url, params?.signal ? { signal: params.signal } : {})
   }
