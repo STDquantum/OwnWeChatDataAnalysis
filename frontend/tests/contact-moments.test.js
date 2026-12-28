@@ -31,11 +31,16 @@ it('shows up to four recent photos, skipping covers and videos', async () => {
   const media = [1, 2, 3, 4, 5].map(n => ({ type: 2, thumb: '/api/thumb' + n, url: '/api/full' + n }))
   setup(async () => ({ timeline: [
     { username: 'alice', type: 7, media: [{ url: '/api/cover' }] },
-    { username: 'alice', type: 1, media: [{ type: 6, url: '/api/video' }, ...media] }
+    { username: 'alice', type: 3, media: [{ type: 2, url: '/api/article' }] },
+    { username: 'alice', type: 54, media: [{ type: 6, url: '/api/video' }, ...media.slice(0, 4)] },
+    { username: 'alice', type: 1, media: media.slice(4) }
   ] }))
   await flushPromises()
   expect(card.findAll('.moments-images img').map(img => img.attributes('src')))
     .toEqual(['/api/thumb1', '/api/thumb2', '/api/thumb3', '/api/thumb4'])
+  await card.get('.moments-images img').trigger('error')
+  expect(card.findAll('.moments-images img').map(img => img.attributes('src')))
+    .toEqual(['/api/thumb2', '/api/thumb3', '/api/thumb4', '/api/thumb5'])
   await card.get('.moments-row').trigger('click')
   expect(push).toHaveBeenCalledWith({ path: '/sns', query: { username: 'alice' } })
 })

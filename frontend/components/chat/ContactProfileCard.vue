@@ -85,7 +85,7 @@
         <span class="contact-label">朋友圈</span>
         <span class="moments-preview">
           <span class="moments-images" :class="{ 'privacy-blur': privacyMode }">
-            <img v-for="src in thumbnails" :key="src" :src="src" alt="" referrerpolicy="no-referrer"
+            <img v-for="src in thumbnails.slice(0, 4)" :key="src" :src="src" alt="" referrerpolicy="no-referrer"
               @error="thumbnails = thumbnails.filter(item => item !== src)" />
           </span>
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -219,7 +219,7 @@
 </template>
 
 <script>
-import { getSnsMediaUrl } from '~/lib/sns-media-url'
+import { getContactMomentsPhotos } from '~/lib/sns-media-url'
 import { computed, defineComponent, onUnmounted, ref, unref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
@@ -247,18 +247,7 @@ export default defineComponent({
           account, usernames: [username], source: 'decrypted', offset: 0, limit: 20, signal: controller.signal
         })
         if (controller.signal.aborted) return
-        const urls = new Set()
-        for (const post of result?.timeline || []) {
-          if (post.username !== username || Number(post.type) !== 1 || !Array.isArray(post.media)) continue
-          for (const [index, media] of post.media.entries()) {
-            if (!media || Number(media.type || 2) !== 2) continue
-            const url = getSnsMediaUrl({ apiBase, account, useCache: true }, post, media, index)
-            if (url) urls.add(url)
-            if (urls.size === 4) break
-          }
-          if (urls.size === 4) break
-        }
-        thumbnails.value = [...urls]
+        thumbnails.value = getContactMomentsPhotos(result?.timeline, { apiBase, account, username })
       } catch {
         // Keep the timeline accessible even when the local preview is unavailable.
       }

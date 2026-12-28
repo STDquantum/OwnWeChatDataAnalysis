@@ -132,3 +132,20 @@ export const getSnsMediaUrl = ({ apiBase, account, useCache }, post, m, idx, raw
 
   return normalizeMediaUrl(apiBase, raw)
 }
+
+// Keep a few spare candidates so a failed thumbnail can be replaced without fetching more posts.
+export function getContactMomentsPhotos(timeline, { apiBase, account, username }) {
+  const urls = new Set()
+  for (const post of timeline || []) {
+    if (post.username !== username || !Array.isArray(post.media)) continue
+    // Both classic photo posts (1) and newer galleries (54) contain photos.
+    if (![1, 54].includes(Number(post.type))) continue
+    for (const [index, media] of post.media.entries()) {
+      if (!media || Number(media.type || 2) !== 2) continue
+      const url = getSnsMediaUrl({ apiBase, account, useCache: true }, post, media, index)
+      if (url) urls.add(url)
+      if (urls.size === 8) return [...urls]
+    }
+  }
+  return [...urls]
+}
