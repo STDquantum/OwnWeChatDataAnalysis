@@ -136,11 +136,11 @@
 
 <script setup>
 import { onMounted, ref } from 'vue'
-import { useApi } from '~/composables/useApi'
+import { useChatAccountsStore } from '~/stores/chatAccounts'
 import { DESKTOP_SETTING_DEFAULT_TO_CHAT_KEY, readLocalBoolSetting } from '~/lib/desktop-settings'
 import { isFirstUseAgreementAccepted } from '~/lib/first-use-agreement'
 
-const { listChatAccounts } = useApi()
+const chatAccounts = useChatAccountsStore()
 const router = useRouter()
 const route = useRoute()
 const exportDialogOpen = ref(false)
@@ -149,21 +149,25 @@ onMounted(async () => {
   if (!process.client || typeof window === 'undefined') return
   if (!isFirstUseAgreementAccepted()) return
   // 用户主动打开引导页时，保留当前页面，不执行启动时的自动跳转。
-  if (route.query.guide === '1') return
-
   const enabled = readLocalBoolSetting(DESKTOP_SETTING_DEFAULT_TO_CHAT_KEY, true)
-  if (!enabled) return
+  if (route.query.guide === '1' || !enabled) {
+    window.wechatDesktop?.startupStage?.('ready')
+    return
+  }
 
+  window.wechatDesktop?.startupStage?.('accounts')
   try {
-    const resp = await listChatAccounts()
-    const accounts = resp?.accounts || []
-    if (accounts.length) {
+    await chatAccounts.ensureLoaded()
+    if (chatAccounts.error) throw new Error(chatAccounts.error)
+    if (chatAccounts.accounts.length) {
       // 提前获取路由实例，避免等待账号请求后丢失 Nuxt 上下文。
-      await router.replace('/chat')
+      const failure = await router.replace('/chat')
+      if (!failure) return
     }
   } catch (error) {
     console.warn('启动时自动进入聊天页失败：', error)
   }
+  window.wechatDesktop?.startupStage?.('ready')
 })
 
 const openExportDialog = () => {

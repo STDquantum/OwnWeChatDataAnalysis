@@ -1920,8 +1920,9 @@ function setupRendererLifecycleLogging(win) {
   });
 }
 
-function createMainWindow() {
+function createMainWindow(withStartupView = false) {
   const win = new BrowserWindow({
+    show: !withStartupView,
     width: 1200,
     height: 800,
     minWidth: 980,
@@ -1929,7 +1930,7 @@ function createMainWindow() {
     ...(process.platform === "darwin"
       ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 12, y: 9 } }
       : { titleBarStyle: "hidden", titleBarOverlay: getTitleBarOverlayOptions("light") }),
-    backgroundColor: "#EDEDED",
+    backgroundColor: withStartupView ? "#f4f9f7" : "#EDEDED",
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
@@ -2759,20 +2760,28 @@ async function ensureMainWindowReady() {
   if (mainWindowLaunchPromise) return mainWindowLaunchPromise;
 
   mainWindowLaunchPromise = (async () => {
-    await ensureBackendReadyWithFallback();
-
+    const withStartupView = !app.isPackaged && process.env.WCE_DESKTOP_DEV === "1";
+    if (!withStartupView) await ensureBackendReadyWithFallback();
     if (showMainWindow()) return mainWindow;
 
-    const win = createMainWindow();
+    const win = createMainWindow(withStartupView);
     mainWindow = win;
+    let startup;
+    if (withStartupView) {
+      startup = require("./startup-view.cjs").attachStartupView(win, logMain);
+      await ensureBackendReadyWithFallback();
+      if (win.isDestroyed()) return null;
+      startup.backendReady();
+    }
     ensureTrayForCloseBehavior();
 
     const startUrl = getDesktopUiUrl();
     logMain(`[main] debugEnabled=${debugEnabled()} startUrl=${startUrl}`);
     await loadWithRetry(win, startUrl);
+    startup?.pageLoaded();
 
     // 首次创建不能只依赖构造器的显示行为；隐藏启动标志可能留下不可见主窗口。
-    if (mainWindow === win && !win.isDestroyed()) showMainWindow();
+    if (mainWindow === win && !win.isDestroyed() && (!startup || !win.isVisible())) showMainWindow();
 
     // 常规开发版启动也先显示应用；仅显式调试启动自动打开工具窗口。
     if (debugEnabled() && (process.env.WECHAT_DESKTOP_DEBUG === "1" || process.argv.includes("--debug") || process.argv.includes("--devtools"))) {

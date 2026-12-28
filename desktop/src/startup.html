@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self'">
+<title>正在启动</title>
+<style>
+  :root { color-scheme: light; font: 14px "Microsoft YaHei UI", sans-serif; color: #192e28 }
+  body {
+    margin: 0; height: 100vh; display: grid; place-items: center; user-select: none;
+    background: radial-gradient(ellipse at 50% 44%, #fff 0%, #f4f9f7 58%, #e9f3ef 100%);
+  }
+  header { position: absolute; inset: 0 150px auto 0; height: 36px; -webkit-app-region: drag }
+  main { text-align: center; margin-bottom: 4vh }
+  img { display: block; margin: 0 auto; width: 92px; height: 92px; object-fit: contain }
+  h1 { font-size: 23px; font-weight: 600; margin: 18px 0 28px; letter-spacing: 1px }
+  .track { height: 6px; width: 264px; background: #dceae4; overflow: hidden; border-radius: 8px }
+  .fill { height: 100%; border-radius: inherit; background: linear-gradient(90deg,#48d28b,#06b561);
+    transform-origin: left; transform: scaleX(.03); transition: transform .12s linear }
+  @media (prefers-reduced-motion: reduce) { .fill { transition: none } }
+  footer { display: flex; justify-content: space-between; margin-top: 13px; color: #52665f }
+  p { margin: 0 }
+  strong { font-variant-numeric: tabular-nums; color: #078549; font-weight: 600 }
+</style>
+<header></header>
+<main>
+  <img src="icon.png" alt="">
+  <h1>微信聊天记录</h1>
+  <div class="track" role="progressbar" aria-label="启动进度" aria-valuenow="3"><div class="fill"></div></div>
+  <footer><p role="status">正在启动本地服务…</p><strong>3%</strong></footer>
+</main>
+</html>

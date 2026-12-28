@@ -61,6 +61,7 @@ if (typeof window !== "undefined") {
 }
 
 contextBridge.exposeInMainWorld("wechatDesktop", {
+  startupStage: (stage) => ipcRenderer.send("startup:stage", stage),
   // Marker used by the frontend to distinguish the Electron desktop shell from the pure web build.
   __brand: "WeChatDataAnalysisDesktop",
   platform: process.platform,

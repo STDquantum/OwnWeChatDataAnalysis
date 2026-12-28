@@ -1052,6 +1052,7 @@ const onVisibilityChange = () => {
 
 onMounted(async () => {
   if (!process.client) return
+  window.wechatDesktop?.startupStage?.('sessions')
 
   window.addEventListener(PROJECT_VOICE_TRANSCRIPTS_INVALIDATED_EVENT, onProjectVoiceTranscriptsInvalidated)
   await resolveDesktopDebugEnabled()
@@ -1088,7 +1089,13 @@ onMounted(async () => {
   })
 
   const deferInitialConversationBoot = isDesktopShell()
+  // A covering Electron view can suspend animation frames. Release it as
+  // soon as Vue has committed the list (or the empty/error state) to the DOM.
+  await nextTick()
+  if (accountChangeDisposed) return
+  window.wechatDesktop?.startupStage?.('ready')
   await waitForNextPaint()
+  if (accountChangeDisposed) return
   logChatBootstrap('first render completion', {
     contactCount: contacts.value.length,
     deferInitialConversationBoot

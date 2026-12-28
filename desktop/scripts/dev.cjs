@@ -142,7 +142,12 @@ async function main() {
     host: frontendHost,
   });
   const localBackend = process.argv.includes("--local-backend");
-  const { port: backendPort, reuse } = await resolveBackend(requestedBackendPort, localBackend);
+  const staticUi = localBackend && process.env.WECHAT_TOOL_STATIC_UI === "1";
+  // Serve both the UI and API at the usual frontend origin so localStorage
+  // (including the selected account) is shared with the HMR launcher.
+  const { port: backendPort, reuse } = staticUi
+    ? { port: frontendPort, reuse: false }
+    : await resolveBackend(requestedBackendPort, localBackend);
   if (reuse) log(`复用已运行的后端（端口 ${backendPort}），桌面退出时将尝试关闭本项目后端`);
   const startUrl = `http://${frontendHost}:${frontendPort}`;
 
@@ -151,6 +156,8 @@ async function main() {
 
   const sharedEnv = {
     ...process.env,
+    ...(localBackend ? { WCE_DESKTOP_DEV: "1" } : {}),
+    ...(staticUi ? { WECHAT_TOOL_UI_DIR: path.join(frontendDir, ".output", "public") } : {}),
     NUXT_HOST: frontendHost,
     NUXT_PORT: String(frontendPort),
     WECHAT_TOOL_PORT: String(backendPort),
@@ -186,23 +193,25 @@ async function main() {
     });
   }
 
-  // 复用启动脚本的 Node，避免系统 npm 的脚本入口切回旧版 Node。
-  const frontend = spawnLogged(process.execPath, [path.join(frontendDir, "node_modules", "@nuxt", "cli", "bin", "nuxi.mjs"), "dev"],
-    { cwd: frontendDir, env: sharedEnv, shell: false }, "[frontend]");
-  children.add(frontend);
-  frontend.once("exit", (code, signal) => {
-    log(`frontend exited code=${code} signal=${signal}`);
-    shutdown(code == null ? 1 : code);
-  });
-
-  try {
-    await waitForUrl(startUrl, frontend, 60_000);
-  } catch (err) {
-    shutdown(1);
-    throw err;
+  if (!staticUi) {
+    const frontend = spawnLogged(process.execPath, [path.join(frontendDir, "node_modules", "@nuxt", "cli", "bin", "nuxi.mjs"), "dev"],
+      { cwd: frontendDir, env: sharedEnv, shell: false }, "[frontend]");
+    children.add(frontend);
+    frontend.once("exit", (code, signal) => {
+      log(`frontend exited code=${code} signal=${signal}`);
+      shutdown(code == null ? 1 : code);
+    });
+    try {
+      if (!localBackend) await waitForUrl(startUrl, frontend, 60_000);
+    } catch (err) {
+      shutdown(1);
+      throw err;
+    }
+  } else {
+    log("使用已构建的静态前端，跳过 Nuxt 开发服务器");
   }
   if (shuttingDown) return;
-  log("frontend is ready, starting Electron");
+  log("starting Electron");
 
   const electron = spawnLogged(
     electronCommand,

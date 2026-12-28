@@ -385,6 +385,7 @@ useHead({ title: '使用须知与免责声明 - 微信数据分析工具' })
 
 onMounted(() => {
   pageRef.value?.setAttribute('data-first-use-mounted', 'true')
+  window.wechatDesktop?.startupStage?.('ready')
   document.addEventListener('visibilitychange', handleVisibilityChange)
   startCountdown()
   titleRef.value?.focus?.()

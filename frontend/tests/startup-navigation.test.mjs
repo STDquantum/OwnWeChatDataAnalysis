@@ -14,13 +14,14 @@ const runStartup = async ({ stored = null, accounts = ['ready-account'], accepte
   let contextAvailable = true
   const paths = []
   const warnings = []
-  const router = { replace: async path => paths.push(path) }
+  const stages = []
+  const router = { replace: async path => { paths.push(path) } }
   const getRouter = () => {
     if (!contextAvailable) throw new Error('Nuxt 上下文不可用')
     return router
   }
   vm.runInNewContext(`${settings}\n${script}`, {
-    process: { client: true }, window: {},
+    process: { client: true }, window: { wechatDesktop: { startupStage: stage => stages.push(stage) } },
     localStorage: { getItem: () => stored },
     ref: value => ({ value }),
     onMounted: callback => { mounted = callback },
@@ -29,21 +30,20 @@ const runStartup = async ({ stored = null, accounts = ['ready-account'], accepte
     navigateTo: path => getRouter().replace(path),
     isFirstUseAgreementAccepted: () => accepted,
     console: { warn: (...args) => warnings.push(args) },
-    useApi: () => ({ listChatAccounts: async () => {
+    useChatAccountsStore: () => ({ accounts, error: fails ? '账号服务暂时不可用' : '', ensureLoaded: async () => {
       await Promise.resolve()
       // 模拟异步请求结束后，组合式函数不再能获取组件上下文。
       contextAvailable = false
-      if (fails) throw new Error('账号服务暂时不可用')
-      return { accounts }
     } }),
   })
   await mounted()
-  return { paths, warnings }
+  return { paths, warnings, stages }
 }
 
 test('默认开启时，账号请求结束后仍能跳转到回看页', async () => {
   const result = await runStartup()
   assert.deepEqual(result.paths, ['/chat'])
+  assert.deepEqual(result.stages, ['accounts'])
   assert.equal(result.warnings.length, 0)
 })
 
@@ -51,6 +51,13 @@ test('手动关闭、没有账号或未同意协议时不自动跳转', async ()
   for (const options of [{ stored: 'false' }, { accounts: [] }, { accepted: false }]) {
     assert.deepEqual((await runStartup(options)).paths, [])
   }
+})
+
+test('首页停留时主动结束启动进度，首次使用则等待协议页挂载', async () => {
+  for (const options of [{ stored: 'false' }, { accounts: [] }, { fails: true }, { query: { guide: '1' } }]) {
+    assert.equal((await runStartup(options)).stages.at(-1), 'ready')
+  }
+  assert.deepEqual((await runStartup({ accepted: false })).stages, [])
 })
 
 test('账号请求失败时留在首页并记录原因', async () => {
