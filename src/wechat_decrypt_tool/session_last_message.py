@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
+import tempfile
 import re
 import sqlite3
 import time
@@ -160,6 +163,7 @@ def build_session_last_message_table(
     include_hidden: bool = True,
     include_official: bool = True,
     read_only: bool = False,
+    preview_shards: dict | None = None,
 ) -> dict[str, Any]:
     """
     Build a per-account cache table `{account}/session.db::{session_last_message}`.
@@ -246,6 +250,12 @@ def build_session_last_message_table(
 
     skipped_dbs = 0
     for db_path in db_paths:
+        # Retain each shard's own winners, including messages superseded in
+        # another shard that could become visible again after a deletion.
+        shard = {} if preview_shards is not None else best
+        if preview_shards is not None and db_path.name in preview_shards:
+            _merge_candidates(best, preview_shards[db_path.name])
+            continue
         conn: Optional[sqlite3.Connection] = None
         try:
             conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True) if read_only else sqlite3.connect(str(db_path))
@@ -268,9 +278,6 @@ def build_session_last_message_table(
                 prefix = str(m.group(1) or "").lower()
                 if md5_hex not in md5_to_table or prefix == "msg_":
                     md5_to_table[md5_hex] = name
-
-            if not md5_to_table:
-                continue
 
             for md5_hex, table_name in md5_to_table.items():
                 users = md5_to_users.get(md5_hex) or []
@@ -374,7 +381,7 @@ def build_session_last_message_table(
                 sender_username = _decode_sqlite_text(row["sender_username"]).strip()
 
                 for username in users:
-                    prev = best.get(username)
+                    prev = shard.get(username)
                     if prev is not None and sort_key <= prev[0]:
                         continue
 
@@ -405,7 +412,7 @@ def build_session_last_message_table(
                     if not preview:
                         continue
 
-                    best[username] = (
+                    shard[username] = (
                         sort_key,
                         {
                             "username": username,
@@ -435,6 +442,11 @@ def build_session_last_message_table(
                     conn.close()
                 except Exception:
                     pass
+
+        if preview_shards is not None:
+            records = {user: rec for user, (_, rec) in shard.items()}
+            preview_shards[db_path.name] = records
+            _merge_candidates(best, records)
 
     # Fallback: always have a non-empty preview for UI.
     for r in sessions:
@@ -539,6 +551,63 @@ def _snapshot_signature(account_dir: Path) -> tuple:
                 signature.append((str(candidate), None, None))
     return tuple(signature)
 
+def _preview_path(key: str) -> Path | None:
+    profile = os.environ.get("WECHAT_TOOL_DESKTOP_PROFILE")
+    if not profile or os.environ.get("WCE_DESKTOP_DEV") != "1":
+        return None
+    return Path(profile) / "session-previews" / (hashlib.sha256(key.encode()).hexdigest() + ".json")
+
+
+def _merge_candidates(best, records):
+    for user, rec in records.items():
+        order = (rec["create_time"], rec["sort_seq"], rec["local_id"])
+        if user not in best or order > best[user][0]:
+            best[user] = (order, rec)
+
+
+def _shard_signatures(snapshot):
+    # Session timestamps affect the query. Each pair includes the database and WAL.
+    return {
+        Path(snapshot[i][0]).name: hashlib.sha256(
+            json.dumps([3, snapshot[:2], snapshot[i:i+2]]).encode()
+        ).hexdigest()
+        for i in range(2, len(snapshot), 2)
+    }
+
+
+def _read_shards(path, signatures):
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        return {
+            name: rows for name, (stamp, rows) in saved.items()
+            if signatures.get(name) == stamp and isinstance(rows, dict)
+            and all(isinstance(r, dict) and r.get("username") == user
+                    and isinstance(r.get("preview"), str)
+                    and all(type(r.get(k)) is int for k in ("create_time", "sort_seq", "local_id"))
+                    for user, r in rows.items())
+        }
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def _save_previews(path: Path, records: dict) -> None:
+    temp = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as stream:
+            temp = Path(stream.name)
+            json.dump(records, stream, ensure_ascii=False)
+        temp.replace(path)
+    except (OSError, ValueError, TypeError):
+        logger.debug("Could not save session previews", exc_info=True)
+    finally:
+        if temp:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def load_snapshot_last_message_meta(account_dir: Path) -> dict[str, dict[str, Any]]:
     account_dir = Path(account_dir)
     key = str(account_dir.resolve())
@@ -547,13 +616,20 @@ def load_snapshot_last_message_meta(account_dir: Path) -> dict[str, dict[str, An
         cached = _snapshot_cache.get(key)
         if cached and cached[0] == before:
             return cached[1]
-        result = build_session_last_message_table(account_dir, read_only=True)
+        path = _preview_path(key)
+        signatures = _shard_signatures(before) if path else {}
+        shards = _read_shards(path, signatures) if path else None
+        needs_write = shards is not None and shards.keys() != signatures.keys()
+        result = build_session_last_message_table(account_dir, read_only=True, preview_shards=shards)
         if result.get("status") != "success" or result.get("skippedDbs"):
             raise RuntimeError("Could not read all local message databases")
         records = result.get("records", {})
         after = _snapshot_signature(account_dir)
         if before == after:
             _snapshot_cache[key] = (after, records)
+            if path and needs_write and shards is not None:
+                _save_previews(path, {k: [signatures[k], rows] for k, rows in shards.items() if k in signatures})
         else:
+            logger.info("Session previews changed during scan, skipping cache write")
             _snapshot_cache.pop(key, None)
         return records

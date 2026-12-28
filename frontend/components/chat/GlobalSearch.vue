@@ -103,6 +103,7 @@ function close() {
 }
 function show() {
   open.value = true
+  if (!authors.value.size && props.account) loadAuthors(props.account)
   nextTick(() => input.value?.focus())
   run()
 }
@@ -147,20 +148,15 @@ async function run(cursor = 0) {
     if (id === seq) status.value = e.message
   }
 }
-watch(() => props.account, (account) => {
-  close()
-  authors.value = new Map()
-  if (!import.meta.client || !account) return
+function loadAuthors(account) {
   api.listSnsUsers({ account, limit: 5000 }).then(data => {
     if (account === props.account) authors.value = new Map(data.items.map(u => [u.username, u.displayName]))
   }).catch(() => {})
-  // The empty request starts snapshot preparation without returning messages.
-  timer = setTimeout(() => {
-    if (!open.value) {
-      fetch(base + '/sns/global-search?' + new URLSearchParams({ account }))
-        .catch(() => {}) // Opening the dialog retries and reports errors.
-    }
-  }, 500)
+}
+// Opening search already starts index preparation and polls until ready.
+watch(() => props.account, () => {
+  close()
+  authors.value = new Map()
 }, { immediate: true })
 watch([q, scope], () => {
   reset()

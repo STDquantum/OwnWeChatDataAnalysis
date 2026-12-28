@@ -11,6 +11,17 @@
 import multiprocessing
 import os
 import sys
+if os.getenv("WCE_LOCAL_TIMING"):
+    def local_only(event, args):
+        if event == "socket.getaddrinfo":
+            host = args[0]
+        elif event in ("socket.connect", "socket.sendto"):
+            host = args[1][0]
+        else:
+            return
+        if host not in ("127.0.0.1", "::1", "localhost", None):
+            raise PermissionError("Offline timing run")
+    sys.addaudithook(local_only)
 from pathlib import Path
 
 # Keep standalone/frozen launches safe when scanner code uses multiprocessing.
