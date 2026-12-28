@@ -125,6 +125,11 @@
         </div>
       </div>
 
+      <PinnedMessages v-if="selectedContact.username?.endsWith('@chatroom') && selectedAccount"
+        :key="selectedAccount + ':' + selectedContact.username" :account="selectedAccount"
+        :username="selectedContact.username" :revision="realtimeChangeSeq" :privacy="privacyMode"
+        @locate="locateByAnchorId({ anchorId: $event, kind: 'pin' })" />
+
       <div v-if="searchContext.active" class="chat-context-banner px-6 py-2 border-b border-emerald-200 bg-emerald-50 flex items-center gap-3">
         <div class="chat-context-banner-title text-sm text-emerald-900">
           {{ searchContextBannerText }}
@@ -136,7 +141,7 @@
           <button v-else type="button" class="chat-context-banner-btn text-xs px-3 py-1 rounded-md bg-white border border-emerald-200 hover:bg-emerald-100" @click="exitSearchContext">
             退出定位
           </button>
-          <button type="button" class="chat-context-banner-btn2 text-xs px-3 py-1 rounded-md bg-white border border-gray-200 hover:bg-gray-50" @click="refreshSelectedMessages">
+          <button type="button" class="chat-context-banner-btn2 text-xs px-3 py-1 rounded-md bg-white border border-gray-200 hover:bg-gray-50" @click="returnToLatest">
             返回最新
           </button>
         </div>
@@ -202,11 +207,12 @@
 
 <script>
 import { defineComponent } from 'vue'
+import PinnedMessages from './PinnedMessages.vue'
 import MessageList from '~/components/chat/MessageList.vue'
 
 export default defineComponent({
   name: 'ConversationPane',
-  components: { MessageList },
+  components: { MessageList, PinnedMessages },
   props: {
     state: { type: Object, required: true }
   },

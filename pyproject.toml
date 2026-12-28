@@ -18,6 +18,7 @@ dependencies = [
     "loguru>=0.7.0",
     "zstandard>=0.23.0",
     "pilk>=0.2.4",
+    "av>=12",
     "pypinyin>=0.53.0",
     "jieba>=0.42.1",
     "wx_key>=2.0.1; sys_platform == 'win32'",

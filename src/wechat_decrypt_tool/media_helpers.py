@@ -4212,6 +4212,46 @@ def _decrypt_and_save_resource(
         return False, str(e)
 
 
+def _convert_opus_raw_to_wav(data: bytes) -> bytes:
+    """WeChat OPUS_RAW_V1 has a 16-byte header and little-endian packet lengths."""
+    import io
+    import wave
+
+    try:
+        import av
+
+        decoder = av.CodecContext.create("opus", "r")
+        decoder.sample_rate = 48000
+        decoder.layout = "mono"
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=24000)
+        output = io.BytesIO()
+        with wave.open(output, "wb") as wav:
+            wav.setparams((1, 2, 24000, 0, "NONE", "NONE"))
+
+            def write(frame):
+                for pcm in resampler.resample(frame):
+                    wav.writeframesraw(bytes(pcm.planes[0])[:pcm.samples * 2])
+
+            pos = 16
+            while pos < len(data):
+                size = int.from_bytes(data[pos:pos + 2], "little")
+                pos += 2
+                if not size or pos + size > len(data):
+                    raise ValueError("Invalid Opus packet length")
+                for frame in decoder.decode(av.Packet(data[pos:pos + size])):
+                    write(frame)
+                pos += size
+            for frame in decoder.decode(None):
+                write(frame)
+            write(None)
+            if not wav.getnframes():
+                return b""
+        return output.getvalue()
+    except Exception as exc:
+        logger.warning("OPUS_RAW_V1 decoding failed: %s", exc)
+        return b""
+
+
 def _convert_silk_to_wav(silk_data: bytes) -> bytes:
     """Convert SILK audio data to WAV format for browser playback."""
     import tempfile
@@ -4349,7 +4389,10 @@ def _convert_silk_to_browser_audio(
     if _looks_like_mp3(data):
         return data, "mp3", "audio/mpeg"
 
-    wav_data = data if data.startswith(b"RIFF") else _convert_silk_to_wav(data)
+    if data.startswith(b"#!OPUS_RAW_V1"):
+        wav_data = _convert_opus_raw_to_wav(data)
+    else:
+        wav_data = data if data.startswith(b"RIFF") else _convert_silk_to_wav(data)
     if wav_data.startswith(b"RIFF"):
         if str(preferred_format or "").strip().lower() == "mp3":
             mp3_data = _convert_wav_to_mp3(wav_data)

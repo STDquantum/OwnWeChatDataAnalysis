@@ -2,7 +2,7 @@
   <div
     class="mb-4"
     :class="[
-      (highlightServerIdStr && message.serverIdStr && highlightServerIdStr === message.serverIdStr) ? 'message-locate-highlight' : '',
+      (highlightMessageId === message.id || (highlightServerIdStr && message.serverIdStr && highlightServerIdStr === message.serverIdStr)) ? 'message-locate-highlight' : '',
       (highlightMessageId === message.id) ? 'bg-emerald-100/50 rounded-md px-2 py-1 -mx-2' : ''
     ]"
     :data-server-id="message.serverIdStr || ''"

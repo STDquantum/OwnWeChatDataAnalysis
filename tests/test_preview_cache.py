@@ -12,6 +12,12 @@ from wechat_decrypt_tool import session_last_message as previews
 
 
 class PreviewCacheTest(unittest.TestCase):
+    def test_voice_preview_uses_rounded_seconds(self):
+        for ms, label in [('7320', '[语音 7秒]'), ('7500', '[语音 8秒]'),
+                          ('300', '[语音 1秒]'), ('bad', '[语音]')]:
+            xml = f'<msg><voicemsg voicelength="{ms}"/></msg>'
+            self.assertEqual(previews._build_latest_message_preview('alice', 34, xml, False), label)
+
     def test_changed_shard_reveals_older_winner(self):
         with TemporaryDirectory() as folder, patch.dict(os.environ, {
             "WCE_DESKTOP_DEV": "1", "WECHAT_TOOL_DESKTOP_PROFILE": folder,

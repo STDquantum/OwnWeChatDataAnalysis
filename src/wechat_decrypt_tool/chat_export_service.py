@@ -35,6 +35,7 @@ from .chat_helpers import (
 
     _extract_sender_from_group_xml,
     _extract_xml_attr,
+    _voice_preview,
     _extract_xml_tag_or_attr,
     _extract_xml_tag_text,
     _format_session_time,
@@ -4688,7 +4689,7 @@ def _parse_message_for_export(
         render_type = "voice"
         duration = _extract_xml_attr(raw_text, "voicelength")
         voice_length = duration
-        content_text = f"[语音 {duration}秒]" if duration else "[语音]"
+        content_text = _voice_preview(duration)
     elif local_type == 43 or local_type == 62:
         render_type = "video"
         video_md5 = _extract_xml_attr(raw_text, "md5")

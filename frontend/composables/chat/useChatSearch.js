@@ -590,6 +590,7 @@ return buildTransientSearchTargetContact({ username: u, displayName, avatar, isG
 const searchContextBannerText = computed(() => {
 if (!searchContext.value?.active) return ''
 const kind = String(searchContext.value.kind || 'search')
+if (kind === 'pin') return '已定位到置顶消息'
 if (kind === 'packet') return '已定位到原红包'
 if (kind === 'date') {
   const label = String(searchContext.value.label || '').trim()

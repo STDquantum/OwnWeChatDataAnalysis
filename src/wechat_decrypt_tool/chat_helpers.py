@@ -794,6 +794,15 @@ def _extract_xml_tag_text(xml_text: str, tag: str) -> str:
     return _strip_cdata(m.group(1) or "")
 
 
+def _voice_preview(duration_ms: str) -> str:
+    try:
+        ms = int(duration_ms)
+    except (TypeError, ValueError):
+        return "[语音]"
+    # Match the message bubble's Math.round, including half seconds.
+    return f"[语音 {max(1, (ms + 500) // 1000)}秒]" if ms > 0 else "[语音]"
+
+
 def _extract_xml_attr(xml_text: str, attr: str) -> str:
     if not xml_text or not attr:
         return ""
@@ -2008,7 +2017,7 @@ def _build_latest_message_preview(
         content_text = "[图片]"
     elif local_type == 34:
         duration = _extract_xml_attr(raw_text, "voicelength")
-        content_text = f"[语音 {duration}秒]" if duration else "[语音]"
+        content_text = _voice_preview(duration)
     elif local_type == 43 or local_type == 62:
         content_text = "[视频]"
     elif local_type in (47, 49 | (8 << 32)):
@@ -3007,7 +3016,7 @@ def _row_to_search_hit(
     elif local_type == 34:
         render_type = "voice"
         duration = _extract_xml_attr(raw_text, "voicelength")
-        content_text = f"[语音 {duration}秒]" if duration else "[语音]"
+        content_text = _voice_preview(duration)
     elif local_type == 43 or local_type == 62:
         render_type = "video"
         content_text = "[视频]"

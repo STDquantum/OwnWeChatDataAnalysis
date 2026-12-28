@@ -555,7 +555,7 @@ def _preview_path(key: str) -> Path | None:
     profile = os.environ.get("WECHAT_TOOL_DESKTOP_PROFILE")
     if not profile or os.environ.get("WCE_DESKTOP_DEV") != "1":
         return None
-    return Path(profile) / "session-previews" / (hashlib.sha256(key.encode()).hexdigest() + ".json")
+    return Path(profile) / "session-previews" / (hashlib.sha256(b"voice-seconds-v2:" + key.encode()).hexdigest() + ".json")
 
 
 def _merge_candidates(best, records):

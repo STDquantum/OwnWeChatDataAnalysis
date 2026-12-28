@@ -341,12 +341,22 @@ export const useChatSessions = ({ chatAccounts, selectedAccount, realtimeEnabled
       return
     }
 
-    const sessions = Array.isArray(sessionsResp?.sessions) ? sessionsResp.sessions : []
-    const nextContacts = mapSessions(sessions)
-    contacts.value = nextContacts
-
-    if (previousUsername) {
-      const matched = nextContacts.find((contact) => contact.username === previousUsername)
+    const sessions = sessionsResp?.sessions
+    if (!Array.isArray(sessions) || (!sessions.length && contacts.value.length)) return
+    // Keep unchanged rows and respect selections made while the request was pending.
+    const current = contacts.value
+    const byUsername = new Map(current.map(row => [row.username, row]))
+    const nextContacts = mapSessions(sessions).map(row => {
+      const old = byUsername.get(row.username)
+      return old && Object.keys(row).every(key => old[key] === row[key]) ? old : row
+    })
+    contactsError.value = ''
+    if (current.length !== nextContacts.length || nextContacts.some((row, i) => row !== current[i])) {
+      contacts.value = nextContacts
+    }
+    const active = selectedContact.value?.username
+    if (active) {
+      const matched = contacts.value.find(row => row.username === active)
       if (matched) selectedContact.value = matched
     }
     trace.log('refreshSessions:end', {

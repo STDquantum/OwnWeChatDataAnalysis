@@ -77,7 +77,7 @@
               <span class="session-list-item-time block truncate text-xs">{{ item.usernames.length }} 个会话 · {{ item.range }}</span>
             </span>
           </button>
-          <div v-if="isLoadingContacts" class="px-3 py-4 h-full overflow-hidden">
+          <div v-if="isLoadingContacts && !contacts.length" class="px-3 py-4 h-full overflow-hidden">
             <div v-for="i in 15" :key="i" class="flex h-[56px] items-center gap-2.5">
               <div class="h-9 w-9 shrink-0 rounded-md bg-gray-200 skeleton-pulse"></div>
               <div class="flex-1 space-y-2">
@@ -86,12 +86,12 @@
               </div>
             </div>
           </div>
-          <ErrorNotice v-else-if="contactsError" :message="contactsError" compact class="session-list-status px-3 py-2 text-sm text-red-500" />
+          <ErrorNotice v-else-if="contactsError && !contacts.length" :message="contactsError" compact class="session-list-status px-3 py-2 text-sm text-red-500" />
           <div v-else-if="contacts.length === 0" class="session-list-status px-3 py-2 text-sm">
             暂无会话
           </div>
           <div v-else class="pb-4">
-            <div v-for="contact in filteredContacts" :key="contact.id"
+            <div v-for="contact in filteredContacts" :key="contact.username || contact.id"
               class="session-list-item flex h-[56px] cursor-pointer items-center px-3 transition-colors duration-150"
               :class="{
                 'session-list-item--top': contact.isTop,

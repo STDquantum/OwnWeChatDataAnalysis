@@ -44,6 +44,7 @@ from ..chat_helpers import (
 
     _extract_sender_from_group_xml,
     _extract_xml_attr,
+    _voice_preview,
     _extract_xml_tag_or_attr,
     _extract_xml_tag_text,
     _format_session_time,
@@ -1654,7 +1655,7 @@ def _append_full_messages_from_rows(
             render_type = "voice"
             duration = _extract_xml_attr(raw_text, "voicelength")
             voice_length = duration
-            content_text = f"[语音 {duration}秒]" if duration else "[语音]"
+            content_text = _voice_preview(duration)
         elif local_type == 43 or local_type == 62:
             render_type = "video"
             video_md5 = _extract_xml_attr(raw_text, "md5")
@@ -3538,7 +3539,7 @@ def _collect_chat_messages(
                     render_type = "voice"
                     duration = _extract_xml_attr(raw_text, "voicelength")
                     voice_length = duration
-                    content_text = f"[语音 {duration}秒]" if duration else "[语音]"
+                    content_text = _voice_preview(duration)
                 elif local_type == 43 or local_type == 62:
                     render_type = "video"
                     video_md5 = _extract_xml_attr(raw_text, "md5")
@@ -4699,7 +4700,7 @@ def list_chat_messages(
                     render_type = "voice"
                     duration = _extract_xml_attr(raw_text, "voicelength")
                     voice_length = duration
-                    content_text = f"[语音 {duration}秒]" if duration else "[语音]"
+                    content_text = _voice_preview(duration)
                 elif local_type == 43 or local_type == 62:
                     render_type = "video"
                     video_md5 = _extract_xml_attr(raw_text, "md5")
@@ -6035,6 +6036,56 @@ def _resolve_packet_anchor(account_dir: Path, username: str, receipt_id: str) ->
                     if pattern.search(url) and _parse_app_message(text).get("renderType") == "redPacket":
                         return f"{path.stem}:{name}:{item_id}"
     raise missing
+
+
+@router.get("/api/chat/pins", summary="根据群聊置顶和移除通知还原置顶消息")
+def get_chat_pins(username: str, account: Optional[str] = None):
+    from contextlib import ExitStack, closing
+
+    if not username.endswith("@chatroom"):
+        return {"pins": []}
+    events = []
+    tables = []
+    with ExitStack() as stack:
+        for path in _iter_message_db_paths(_resolve_account_dir(account)):
+            db = stack.enter_context(closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)))
+            table = _resolve_msg_table_name(db, username)
+            if not table:
+                continue
+            quoted = _quote_ident(table)
+            tables.append((db, path.stem, table))
+            for ts, seq, lid, compressed, body in db.execute(
+                f"SELECT create_time, sort_seq, local_id, compress_content, message_content FROM {quoted} WHERE local_type=10000"
+            ):
+                xml = _decode_message_content(compressed, body)
+                if "<mmchatroomtopmsg>" not in xml:
+                    continue
+                op = _extract_xml_tag_text(xml, "op")
+                sid = _extract_xml_tag_text(xml, "newmsgid")
+                if op in ("1", "2") and sid.isdecimal() and len(sid) <= 19 and 0 < int(sid) < 2**63:
+                    events.append((ts or 0, seq or 0, lid, sid, op))
+        active = {}
+        for _, _, _, sid, op in sorted(events):
+            active.pop(sid, None)
+            if op == "1":
+                active[sid] = None
+
+        pins = []
+        for sid in reversed(active):
+            for db, stem, table in reversed(tables):
+                row = db.execute(
+                    f"SELECT m.local_id, m.local_type, m.compress_content, m.message_content, n.user_name FROM {_quote_ident(table)} m LEFT JOIN Name2Id n ON m.real_sender_id=n.rowid WHERE m.server_id=? LIMIT 1",
+                    (int(sid),),
+                ).fetchone()
+                if not row:
+                    continue
+                lid, kind, compressed, body, sender = row
+                _, text = _split_group_sender_prefix(_decode_message_content(compressed, body), sender)
+                summary = _build_latest_message_preview(username, kind, text, False)
+                pins.append({"id": f"{stem}:{table}:{lid}", "serverIdStr": sid,
+                             "preview": " ".join(summary.split())[:180] or "[消息]"})
+                break
+    return {"pins": pins}
 
 
 @router.get("/api/chat/messages/around", summary="定位到某条消息并返回上下文")

@@ -138,7 +138,10 @@ const waitForNextPaint = async () => {
   await nextTick()
   if (!process.client || typeof window === 'undefined') return
   await new Promise((resolve) => {
+    // A covered Electron renderer can suspend animation frames.
+    const fallback = window.setTimeout(resolve, 250)
     window.requestAnimationFrame(() => {
+      window.clearTimeout(fallback)
       window.setTimeout(resolve, 0)
     })
   })
@@ -1089,8 +1092,6 @@ onMounted(async () => {
   })
 
   const deferInitialConversationBoot = isDesktopShell()
-  // A covering Electron view can suspend animation frames. Release it as
-  // soon as Vue has committed the list (or the empty/error state) to the DOM.
   await nextTick()
   if (accountChangeDisposed) return
   window.wechatDesktop?.startupStage?.('ready')
@@ -1319,6 +1320,14 @@ watch(selectedAccount, () => {
 })
 
 const chatState = {
+  async returnToLatest() {
+    const username = selectedContact.value?.username
+    await exitSearchContext()
+    if (!username || username !== selectedContact.value?.username) return
+    messageState.scrollToBottom()
+    await loadMessages({ username, reset: true })
+  },
+  realtimeChangeSeq,
   groupMembersSidebarOpen,
   toggleGroupMembersSidebar,
   chatAccounts,
