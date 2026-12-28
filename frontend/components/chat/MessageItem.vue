@@ -80,7 +80,7 @@
             v-if="contactProfileCardOpen && contactProfileCardMessageId === String(message.id ?? '')"
             :state="state"
             class="absolute z-40 w-[400px] max-w-[92vw]"
-            :class="message.isSent ? 'right-0 top-[calc(100%+8px)]' : 'left-0 top-[calc(100%+8px)]'"
+            v-place-card="message.isSent"
           />
         </div>
 
@@ -112,7 +112,7 @@
             v-if="isMentionContactProfileCardForMessage && isMentionContactProfileCardForMessage(message)"
             :state="state"
             class="absolute z-40 w-[400px] max-w-[92vw]"
-            :class="message.isSent ? 'right-0 top-[calc(100%+8px)]' : 'left-0 top-[calc(100%+8px)]'"
+            v-place-card="message.isSent"
           />
         </div>
       </div>
@@ -128,6 +128,50 @@ import SystemText from '~/components/chat/SystemText.vue'
 
 export default defineComponent({
   name: 'MessageItem',
+  directives: {
+    placeCard: {
+      mounted(card, { value: sent }) {
+        const anchor = card.parentElement
+        const list = anchor.closest('.message-list')
+        if (!list) return
+
+        const place = () => {
+          const bounds = list.getBoundingClientRect()
+          const rect = anchor.getBoundingClientRect()
+          const gap = 8
+          const left = bounds.left + list.clientLeft + gap
+          const top = bounds.top + list.clientTop + gap
+          const right = left + list.clientWidth - 2 * gap
+          const bottom = top + list.clientHeight - 2 * gap
+          card.style.maxWidth = Math.max(0, right - left) + 'px'
+          const width = card.offsetWidth
+          const x = sent ? rect.right - width : rect.left
+          card.style.left = Math.max(left, Math.min(x, right - width)) - rect.left + 'px'
+
+          const above = rect.top - gap - top
+          const below = bottom - rect.bottom - gap
+          const height = bottom - top
+          const flip = above > below && below < card.firstElementChild.scrollHeight + 2
+          // A long message can span the whole viewport. Keep the card reachable.
+          const available = Math.min(height, Math.max(160, flip ? above : below))
+          card.style.setProperty('--card-body-height', Math.max(0, available - 2) + 'px')
+          const y = flip ? rect.top - gap - card.offsetHeight : rect.bottom + gap
+          card.style.top = Math.max(top, Math.min(y, bottom - card.offsetHeight)) - rect.top + 'px'
+        }
+        place()
+        const observer = new ResizeObserver(place)
+        for (const element of [list, anchor, card]) observer.observe(element)
+        list.addEventListener('scroll', place, { passive: true })
+        card.cleanupPlacement = () => {
+          observer.disconnect()
+          list.removeEventListener('scroll', place)
+        }
+      },
+      beforeUnmount(card) {
+        card.cleanupPlacement?.()
+      }
+    }
+  },
   emits: ['locate'],
   components: { ContactProfileCard, MessageContent, SystemText },
   props: {
@@ -188,6 +232,10 @@ export default defineComponent({
   color: white;
   font: 13px/1.5 system-ui, sans-serif;
   box-shadow: 0 2px 8px #0003;
+}
+
+.chat-contact-card :deep(.contact-card-body) {
+  max-height: min(680px, var(--card-body-height, calc(100vh - 120px)));
 }
 
 .chat-contact-card {
