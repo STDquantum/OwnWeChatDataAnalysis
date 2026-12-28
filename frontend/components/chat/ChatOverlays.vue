@@ -238,7 +238,7 @@
                   @click.stop.prevent="toggleMessageSearchSenderDropdown"
                 >
                     <span class="flex items-center gap-1 min-w-0">
-                      <span class="w-4 h-4 rounded overflow-hidden bg-gray-200 flex-shrink-0" :class="{ 'privacy-blur': privacyMode }">
+                      <span class="avatar-no-select w-4 h-4 rounded overflow-hidden bg-gray-200 flex-shrink-0" :class="{ 'privacy-blur': privacyMode }">
                         <img
                           v-if="messageSearchSelectedSenderInfo?.avatar"
                           :src="messageSearchSelectedSenderInfo.avatar"
@@ -302,7 +302,7 @@
                         @mousedown.stop
                         @click.stop.prevent="selectMessageSearchSender(s.username)"
                       >
-                        <div class="w-6 h-6 rounded-md overflow-hidden bg-gray-300 flex-shrink-0" :class="{ 'privacy-blur': privacyMode }">
+                        <div class="avatar-no-select w-6 h-6 rounded-md overflow-hidden bg-gray-300 flex-shrink-0" :class="{ 'privacy-blur': privacyMode }">
                           <img v-if="s.avatar" :src="s.avatar" :alt="(s.displayName || s.username) + '头像'" class="w-full h-full object-cover" />
                           <div v-else class="w-full h-full flex items-center justify-center text-white text-[10px] font-bold" style="background-color: #6B7280">
                             {{ String(s.displayName || s.username || '').charAt(0) }}
@@ -692,7 +692,7 @@
               :key="rec.id || idx"
               class="chat-history-modal-row px-4 py-3 flex gap-3 border-b"
             >
-              <div class="w-9 h-9 rounded-md overflow-hidden bg-gray-200 flex-shrink-0" :class="{ 'privacy-blur': privacyMode }">
+              <div class="avatar-no-select w-9 h-9 rounded-md overflow-hidden bg-gray-200 flex-shrink-0" :class="{ 'privacy-blur': privacyMode }">
                 <img
                   v-if="rec.senderAvatar"
                   :src="rec.senderAvatar"

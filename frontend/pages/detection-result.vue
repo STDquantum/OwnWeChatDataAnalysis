@@ -220,7 +220,7 @@
                 <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div class="flex min-w-0 items-center gap-2.5">
                     <template v-if="isCurrentAccount(account.account_name) && currentAccountInfo?.avatar">
-                      <img :src="currentAccountInfo.avatar" class="h-12 w-12 shrink-0 rounded-md border border-[#AEE6C4] bg-white object-cover" alt="" />
+                      <img :src="currentAccountInfo.avatar" class="avatar-no-select h-12 w-12 shrink-0 rounded-md border border-[#AEE6C4] bg-white object-cover" alt="" />
                     </template>
                     <template v-else>
                       <div class="flex h-12 w-12 shrink-0 items-center justify-center rounded-md border border-[#CFEEDB] bg-[#F4FBF6]/86">

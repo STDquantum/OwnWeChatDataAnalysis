@@ -75,7 +75,7 @@
             :class="selectedSnsUser === u.username ? 'bg-gray-50 text-gray-900 font-medium' : 'text-gray-700'"
             @click="selectSnsUser(u.username)"
         >
-          <button type="button" @click.stop="openProfile($event, u.username, u.displayName)" class="block cursor-pointer text-left w-8 h-8 rounded-md overflow-hidden bg-gray-300 flex-shrink-0" :class="{ 'privacy-blur': privacyMode }">
+          <button type="button" @click.stop="openProfile($event, u.username, u.displayName)" class="avatar-no-select block cursor-pointer text-left w-8 h-8 rounded-md overflow-hidden bg-gray-300 flex-shrink-0" :class="{ 'privacy-blur': privacyMode }">
             <img
                 v-if="postAvatarUrl(u.username) && !hasSnsAvatarError(u.username)"
                 v-chat-lazy-src="postAvatarUrl(u.username)"
@@ -148,7 +148,7 @@
                   {{ selfInfo.nickname || '获取中...' }}
                 </button>
 
-                <button type="button" @click.stop="openProfile($event, selfInfo.wxid, selfInfo.nickname)" class="block cursor-pointer text-left w-[72px] h-[72px] rounded-lg bg-white p-[2px] shadow-sm">
+                <button type="button" @click.stop="openProfile($event, selfInfo.wxid, selfInfo.nickname)" class="avatar-no-select block cursor-pointer text-left w-[72px] h-[72px] rounded-lg bg-white p-[2px] shadow-sm">
                   <img
                       v-if="postAvatarUrl(selfInfo.wxid) && !hasSnsAvatarError(selfInfo.wxid)"
                       :src="postAvatarUrl(selfInfo.wxid)"
@@ -200,7 +200,7 @@
                   <button type="button" @click="searchPost = null">返回时间线</button>
                 </div>
 	            <div class="flex items-start gap-3" @contextmenu.prevent="openPostContextMenu($event, post)">
-              <button type="button" @click.stop="openProfile($event, post.username, post.displayName)" class="block cursor-pointer text-left w-9 h-9 rounded-md overflow-hidden bg-gray-300 flex-shrink-0" :class="{ 'privacy-blur': privacyMode }">
+              <button type="button" @click.stop="openProfile($event, post.username, post.displayName)" class="avatar-no-select block cursor-pointer text-left w-9 h-9 rounded-md overflow-hidden bg-gray-300 flex-shrink-0" :class="{ 'privacy-blur': privacyMode }">
                 <img
                   v-if="postAvatarUrl(post.username) && !hasSnsAvatarError(post.username)"
                   :src="postAvatarUrl(post.username)"

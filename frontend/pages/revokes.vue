@@ -1,4 +1,4 @@
-﻿<template>
+<template>
   <div class="revokes-page theme-scope h-screen flex overflow-hidden" style="background-color: var(--app-shell-bg)">
     <div class="flex-1 min-h-0 overflow-auto p-4">
       <div class="mx-auto flex h-full min-h-0 max-w-7xl flex-col gap-4">
@@ -47,7 +47,7 @@
                 @click="openChatByUsername(item.sessionName || item.toUserName)"
               >
                 <div class="flex items-start gap-3">
-                  <div class="h-11 w-11 shrink-0 overflow-hidden rounded-md bg-[#e5e7eb]" :class="{ 'privacy-blur': privacyMode }">
+                  <div class="avatar-no-select h-11 w-11 shrink-0 overflow-hidden rounded-md bg-[#e5e7eb]" :class="{ 'privacy-blur': privacyMode }">
                     <img
                       v-if="identityAvatar(recordContact(item)) && !avatarBroken[avatarBrokenKey(recordContact(item), recordKey(item))]"
                       :src="identityAvatar(recordContact(item))"

@@ -220,7 +220,7 @@
               <span class="flex min-w-0 items-center gap-2">
                 <span
                   v-if="isGeneralChatSearchRecord(item)"
-                  class="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md bg-[#e5e7eb] text-[12px] font-semibold text-white"
+                  class="avatar-no-select flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md bg-[#e5e7eb] text-[12px] font-semibold text-white"
                   :style="{ backgroundColor: generalSearchAvatar(item) ? '#e5e7eb' : generalSearchAvatarColor(item) }"
                 >
                   <img

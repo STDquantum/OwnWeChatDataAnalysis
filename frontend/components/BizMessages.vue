@@ -33,7 +33,7 @@
                     : 'hover:bg-gray-50' // 普通悬浮色
               ]"
           >
-            <img v-if="item.avatar" :src="api.getBizProxyImageUrl(item.avatar)" class="w-10 h-10 rounded-md object-cover flex-shrink-0 bg-gray-200" alt=""/>
+            <img v-if="item.avatar" :src="api.getBizProxyImageUrl(item.avatar)" class="avatar-no-select w-10 h-10 rounded-md object-cover flex-shrink-0 bg-gray-200" alt=""/>
             <div v-else class="w-10 h-10 rounded-md bg-[#03C160] text-white flex items-center justify-center text-lg font-medium flex-shrink-0 shadow-sm">
               {{ (item.name || item.username).charAt(0).toUpperCase() }}
             </div>

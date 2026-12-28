@@ -368,6 +368,16 @@
     filter: none;
   }
 
+  /* 头像和系统提示里的装饰图标仅用于展示，不进入文本选区，也不能被拖拽。 */
+  [class*="avatar"],
+  [class*="avatar"] *,
+  .avatar-no-select,
+  .packet-symbol {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-user-drag: none;
+  }
+
   /* Wrapped 隐私模式（2026-07 定稿）：
      一律模糊、一律不可悬停显形。文字模糊用 em 单位——强度随字号缩放，
      词典大字号词头也糊得住（旧版固定 9px 在大字下仍可辨认）。 */

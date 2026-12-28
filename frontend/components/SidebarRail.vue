@@ -12,7 +12,7 @@
       <div class="w-full h-[52px] flex items-center justify-center">
         <button
           type="button"
-          class="group relative w-[34px] h-[34px] rounded-md overflow-hidden bg-gray-300 flex-shrink-0 ring-1 ring-transparent transition hover:ring-[#07b75b]/40"
+          class="group relative w-[34px] h-[34px] rounded-md overflow-hidden bg-gray-300 flex-shrink-0 ring-1 ring-transparent transition hover:ring-[#07b75b]/40 avatar-no-select"
           :title="avatarButtonTitle"
           @click="openAccountDialog"
         >
@@ -372,7 +372,7 @@
               :disabled="accountDeleteLoading"
               @click="selectAccountFromDialog(item.account)"
             >
-              <div class="h-[38px] w-[38px] shrink-0 overflow-hidden rounded-md bg-gray-300">
+              <div class="avatar-no-select h-[38px] w-[38px] shrink-0 overflow-hidden rounded-md bg-gray-300">
                 <img
                   v-if="item.avatarUrl && !isAvatarBroken(item.avatarUrl)"
                   :src="item.avatarUrl"

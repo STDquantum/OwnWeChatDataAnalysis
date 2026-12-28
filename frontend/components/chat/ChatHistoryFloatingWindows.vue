@@ -34,7 +34,7 @@
       <div class="chat-floating-window__body flex-1 overflow-auto">
         <article v-if="win.kind === 'announcement'" class="p-5 text-sm leading-6 break-words" :class="{ 'privacy-blur': privacyMode }">
           <header class="flex items-center gap-3 mb-6">
-            <img v-if="win.info.avatar" :src="win.info.avatar" alt="" class="w-10 h-10 rounded-md" />
+            <img v-if="win.info.avatar" :src="win.info.avatar" alt="" class="avatar-no-select w-10 h-10 rounded-md" />
             <div>
               <div class="font-medium">{{ win.info.sender }}</div>
               <div class="text-xs opacity-60">{{ win.info.time }}</div>
@@ -58,7 +58,7 @@
               :key="rec.id || idx"
               class="chat-floating-window__row px-4 py-3 flex gap-3"
             >
-              <div class="w-9 h-9 rounded-md overflow-hidden bg-gray-200 flex-shrink-0" :class="{ 'privacy-blur': privacyMode }">
+              <div class="avatar-no-select w-9 h-9 rounded-md overflow-hidden bg-gray-200 flex-shrink-0" :class="{ 'privacy-blur': privacyMode }">
                 <img
                   v-if="rec.senderAvatar"
                   :src="rec.senderAvatar"

@@ -61,7 +61,7 @@
                     :key="contact.username"
                     class="px-3 py-2 border-b border-gray-100 flex items-center gap-3"
                   >
-                    <div class="w-10 h-10 rounded-md overflow-hidden bg-gray-300 shrink-0" :class="{ 'privacy-blur': privacyMode }">
+                    <div class="avatar-no-select w-10 h-10 rounded-md overflow-hidden bg-gray-300 shrink-0" :class="{ 'privacy-blur': privacyMode }">
                       <img
                         v-if="contact.avatar && !avatarBroken[avatarBrokenKey(contact)]"
                         :src="contact.avatar"
@@ -165,7 +165,7 @@
                     @click="openChatByUsername(item.userName)"
                   >
                     <div class="flex items-start gap-3">
-                      <div class="h-9 w-9 shrink-0 overflow-hidden rounded-md bg-[#e5e7eb]" :class="{ 'privacy-blur': privacyMode }">
+                      <div class="avatar-no-select h-9 w-9 shrink-0 overflow-hidden rounded-md bg-[#e5e7eb]" :class="{ 'privacy-blur': privacyMode }">
                         <img
                           v-if="identityAvatar(friendVerificationContact(item)) && !avatarBroken[avatarBrokenKey(friendVerificationContact(item))]"
                           :src="identityAvatar(friendVerificationContact(item))"
