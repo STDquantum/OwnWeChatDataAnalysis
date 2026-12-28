@@ -930,6 +930,7 @@ def _parse_timeline_xml(xml_text: str, fallback_username: str) -> dict[str, Any]
             )
         return emojis
 
+    like_usernames: list[str] = []
     likes: list[str] = []
     try:
         for u in root.findall(".//likeList//like//username"):
@@ -938,6 +939,7 @@ def _parse_timeline_xml(xml_text: str, fallback_username: str) -> dict[str, Any]
             v = str(u.text).strip()
             if v:
                 likes.append(v)
+                like_usernames.append(v)
         nicknames: dict[str, str] = {}
         for entry in root.findall(".//LocalExtraInfo/like_user_list/user_comment"):
             if _safe_int(entry.findtext("b_deleted")) or _safe_int(entry.findtext("type")) == 2:
@@ -949,12 +951,14 @@ def _parse_timeline_xml(xml_text: str, fallback_username: str) -> dict[str, Any]
             name = username or nickname
             if name and name not in likes:
                 likes.append(name)
+                like_usernames.append(username)
             if username and nickname:
                 nicknames[username] = nickname
         out["likeNicknames"] = nicknames
     except Exception:
         likes = []
     out["likes"] = likes
+    out["likeUsernames"] = like_usernames if likes else []
 
     comments: list[dict[str, Any]] = []
     try:
@@ -1826,6 +1830,7 @@ def list_sns_timeline(
                     "location": str(parsed2.get("location") or ""),
                     "sourceName": str(parsed2.get("sourceName") or ""),
                     "media": parsed2.get("media") or [],
+                    "likeUsernames": parsed2.get("likeUsernames") or [],
                     "likes": _resolve_sns_like_names(parsed2.get("likes") or [], contact_db_path, parsed2.get("likeNicknames")),
                     "comments": _resolve_sns_comment_names(parsed2.get("comments") or [], contact_db_path),
                     "type": post_type2,

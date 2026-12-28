@@ -20,7 +20,7 @@
     </div>
     <div ref="scrollRef" class="min-h-0 flex-1 overflow-y-auto p-4 scrollbar-custom" @scroll.passive="onScroll">
       <div class="grid grid-cols-[repeat(auto-fill,minmax(42px,1fr))] gap-x-2 gap-y-3">
-        <div v-for="member in members" :key="member.username" class="min-w-0 text-center" :class="{ 'privacy-blur': privacyMode }" @mouseenter="onMemberMouseEnter($event, member)" @mouseleave="state.onMessageAvatarMouseLeave">
+        <div v-for="member in members" :key="member.username" class="min-w-0 text-center" :class="{ 'privacy-blur': privacyMode }" @mouseenter="onMemberMouseEnter($event, member)" @click.stop="onMemberMouseEnter($event, member, true)" @mouseleave="state.onMessageAvatarMouseLeave">
           <div class="mx-auto flex h-8 w-8 items-center justify-center overflow-hidden rounded-md bg-gray-200 text-xs text-gray-500">
             <img v-if="member.avatar" :src="member.avatar" :alt="member.displayName" class="h-full w-full object-cover" loading="lazy" referrerpolicy="no-referrer" @error="member.avatar = ''" />
             <span v-else>{{ member.displayName.charAt(0) }}</span>
@@ -88,7 +88,7 @@ watch(profileHost, (element) => {
   profileObserver.observe(element)
 })
 
-const onMemberMouseEnter = (event, member) => {
+const onMemberMouseEnter = (event, member, immediate = false) => {
   const cardId = memberCardPrefix + member.username
   if (unref(props.state.contactProfileCardMessageId) !== cardId) props.state.closeContactProfileCard()
   memberAnchor = event.currentTarget.getBoundingClientRect()
@@ -99,7 +99,7 @@ const onMemberMouseEnter = (event, member) => {
     senderDisplayName: member.displayName,
     avatar: member.avatar,
     isGroup: false
-  })
+  }, immediate)
 }
 
 const loadMore = async () => {

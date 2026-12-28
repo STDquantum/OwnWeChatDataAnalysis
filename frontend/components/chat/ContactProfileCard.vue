@@ -75,6 +75,25 @@
         </div>
       </div>
 
+      <button
+        v-if="showMoments"
+        type="button"
+        class="contact-profile-section contact-field moments-row"
+        aria-label="查看朋友圈"
+        @click.stop="openMoments"
+      >
+        <span class="contact-label">朋友圈</span>
+        <span class="moments-preview">
+          <span class="moments-images" :class="{ 'privacy-blur': privacyMode }">
+            <img v-for="src in thumbnails" :key="src" :src="src" alt="" referrerpolicy="no-referrer"
+              @error="thumbnails = thumbnails.filter(item => item !== src)" />
+          </span>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="m6 3 5 5-5 5" stroke="currentColor" stroke-width="1.5" />
+          </svg>
+        </span>
+      </button>
+
       <div v-if="contactProfileResolvedSignature" class="contact-profile-section">
         <div class="contact-field contact-field-tall">
           <div class="contact-label">签名</div>
@@ -200,7 +219,8 @@
 </template>
 
 <script>
-import { defineComponent, onUnmounted, ref } from 'vue'
+import { getSnsMediaUrl } from '~/lib/sns-media-url'
+import { computed, defineComponent, onUnmounted, ref, unref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 export default defineComponent({
@@ -210,6 +230,46 @@ export default defineComponent({
   },
   setup(props) {
     const router = useRouter()
+    const api = useApi()
+    const apiBase = useApiBase()
+    const account = computed(() => unref(props.state.selectedAccount))
+    const username = computed(() => unref(props.state.contactProfileResolvedUsername))
+    const showMoments = computed(() => !!username.value && !username.value.endsWith('@chatroom')
+      && !username.value.startsWith('gh_') && !['group', 'official'].includes(unref(props.state.contactProfileData)?.type))
+    const thumbnails = ref([])
+    watch([account, username, showMoments], async ([account, username, visible], _, onCleanup) => {
+      thumbnails.value = []
+      if (!visible || !account) return
+      const controller = new AbortController()
+      onCleanup(() => controller.abort())
+      try {
+        const result = await api.listSnsTimeline({
+          account, usernames: [username], source: 'decrypted', offset: 0, limit: 20, signal: controller.signal
+        })
+        if (controller.signal.aborted) return
+        const urls = new Set()
+        for (const post of result?.timeline || []) {
+          if (post.username !== username || Number(post.type) !== 1 || !Array.isArray(post.media)) continue
+          for (const [index, media] of post.media.entries()) {
+            if (!media || Number(media.type || 2) !== 2) continue
+            const url = getSnsMediaUrl({ apiBase, account, useCache: true }, post, media, index)
+            if (url) urls.add(url)
+            if (urls.size === 4) break
+          }
+          if (urls.size === 4) break
+        }
+        thumbnails.value = [...urls]
+      } catch {
+        // Keep the timeline accessible even when the local preview is unavailable.
+      }
+    }, { immediate: true })
+
+    const openMoments = () => {
+      const user = username.value
+      props.state.closeContactProfileCard?.()
+      if (props.state.selectSnsUser) return props.state.selectSnsUser(user)
+      return router.push({ path: '/sns', query: { username: user } })
+    }
     const copiedField = ref('')
     let copiedTimer = null
 
@@ -286,6 +346,7 @@ export default defineComponent({
 
     return {
       ...props.state,
+      showMoments, thumbnails, openMoments,
       copiedField,
       copyContactProfileText,
       openCommonChatroom,
@@ -528,6 +589,21 @@ export default defineComponent({
   font-size: 13px;
   line-height: 1.4;
 }
+
+button.moments-row {
+  width: 100%;
+  padding: 8px 0;
+  text-align: left;
+  cursor: pointer;
+}
+.moments-row .contact-label { align-self: start; padding-top: 7px; }
+.moments-preview, .moments-images { display: flex; align-items: center; min-width: 0; }
+.moments-preview { min-height: 54px; padding: 7px; border-radius: 6px; justify-content: space-between; }
+.moments-images { gap: 4px; }
+.moments-images img { width: 40px; min-width: 0; aspect-ratio: 1; object-fit: cover; }
+.moments-preview svg { visibility: hidden; flex-shrink: 0; }
+.moments-row:is(:hover, :focus-visible) .moments-preview { background: rgb(128 128 128 / 12%); }
+.moments-row:is(:hover, :focus-visible) svg { visibility: visible; }
 
 .contact-field-copy {
   grid-template-columns: 72px minmax(0, 1fr) 24px;

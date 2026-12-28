@@ -63,6 +63,7 @@ def test_xml_likes_reach_timeline_and_export_snapshot(tmp_path):
     with mock.patch.object(sns, "_resolve_account_dir", return_value=account):
         result = sns.list_sns_timeline(account="account", source="decrypted", limit=20, offset=0)
     snapshot = sns_export_service._load_sns_export_snapshot(account)
+    assert result["timeline"][0]["likeUsernames"] == ["alice", "bob"]
     assert result["timeline"][0]["likes"] == ["Alice 备注", "Bob"]
     assert snapshot[0]["posts"][0]["likes"] == ["Alice 备注", "Bob"]
 

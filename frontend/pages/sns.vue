@@ -1,5 +1,11 @@
 <template>
   <div class="sns-page theme-scope theme-page h-screen flex overflow-hidden" style="background-color: var(--app-shell-bg)">
+    <Teleport to="body">
+      <div v-if="profile.contactProfileCardOpen.value" class="fixed z-[160] w-[400px] max-w-[92vw] shadow-lg"
+        :style="profilePosition" @click.stop>
+        <ContactProfileCard :state="profile" />
+      </div>
+    </Teleport>
     <!-- 左侧朋友圈联系人 -->
     <div class="w-[280px] flex flex-col min-h-0 border-r border-gray-200 bg-[#EDEDED]" style="background-color: var(--app-shell-bg)">
       <div class="p-3">
@@ -69,7 +75,7 @@
             :class="selectedSnsUser === u.username ? 'bg-gray-50 text-gray-900 font-medium' : 'text-gray-700'"
             @click="selectSnsUser(u.username)"
         >
-          <div class="w-8 h-8 rounded-md overflow-hidden bg-gray-300 flex-shrink-0" :class="{ 'privacy-blur': privacyMode }">
+          <button type="button" @click.stop="openProfile($event, u.username, u.displayName)" class="block cursor-pointer text-left w-8 h-8 rounded-md overflow-hidden bg-gray-300 flex-shrink-0" :class="{ 'privacy-blur': privacyMode }">
             <img
                 v-if="postAvatarUrl(u.username) && !hasSnsAvatarError(u.username)"
                 v-chat-lazy-src="postAvatarUrl(u.username)"
@@ -87,10 +93,10 @@
             >
               {{ (u.displayName || u.username || '友').charAt(0) }}
             </div>
-          </div>
+          </button>
 
           <div class="flex-1 min-w-0">
-            <div class="truncate" :class="{ 'privacy-blur': privacyMode }">{{ u.displayName || u.username }}</div>
+            <button type="button" class="block max-w-full truncate cursor-pointer" :class="{ 'privacy-blur': privacyMode }" @click.stop="openProfile($event, u.username, u.displayName)">{{ u.displayName || u.username }}</button>
             <div class="text-[11px] text-gray-400 truncate">
               <span :class="{ 'privacy-blur': privacyMode }">{{ u.username }}</span>
               <span> · </span>
@@ -138,11 +144,11 @@
                 </div>
               </div>
               <div class="absolute right-4 -bottom-6 flex items-end gap-4">
-                <div class="text-white font-bold text-xl mb-7 drop-shadow-md">
+                <button type="button" @click.stop="openProfile($event, selfInfo.wxid, selfInfo.nickname)" class="block cursor-pointer text-left text-white font-bold text-xl mb-7 drop-shadow-md">
                   {{ selfInfo.nickname || '获取中...' }}
-                </div>
+                </button>
 
-                <div class="w-[72px] h-[72px] rounded-lg bg-white p-[2px] shadow-sm">
+                <button type="button" @click.stop="openProfile($event, selfInfo.wxid, selfInfo.nickname)" class="block cursor-pointer text-left w-[72px] h-[72px] rounded-lg bg-white p-[2px] shadow-sm">
                   <img
                       v-if="postAvatarUrl(selfInfo.wxid) && !hasSnsAvatarError(selfInfo.wxid)"
                       :src="postAvatarUrl(selfInfo.wxid)"
@@ -154,7 +160,7 @@
                   <div v-else class="w-full h-full rounded-md bg-gray-300 flex items-center justify-center text-gray-500 text-xs">
                     {{ (selfInfo.nickname || '我').charAt(0) }}
                   </div>
-                </div>
+                </button>
               </div>
             </div>
             <ErrorNotice v-if="error" :message="error" class="my-4" />
@@ -189,7 +195,7 @@
                 :data-sns-post-id="String(post.id || post.tid || '')"
               >
 	            <div class="flex items-start gap-3" @contextmenu.prevent="openPostContextMenu($event, post)">
-              <div class="w-9 h-9 rounded-md overflow-hidden bg-gray-300 flex-shrink-0" :class="{ 'privacy-blur': privacyMode }">
+              <button type="button" @click.stop="openProfile($event, post.username, post.displayName)" class="block cursor-pointer text-left w-9 h-9 rounded-md overflow-hidden bg-gray-300 flex-shrink-0" :class="{ 'privacy-blur': privacyMode }">
                 <img
                   v-if="postAvatarUrl(post.username) && !hasSnsAvatarError(post.username)"
                   :src="postAvatarUrl(post.username)"
@@ -205,12 +211,12 @@
                 >
                   {{ (post.displayName || post.username || '友').charAt(0) }}
                 </div>
-              </div>
+              </button>
 
               <div class="flex-1 min-w-0">
-                <div class="text-sm font-medium leading-5 text-[#576b95]" :class="{ 'privacy-blur': privacyMode }">
+                <button type="button" @click.stop="openProfile($event, post.username, post.displayName)" class="block cursor-pointer text-left text-sm font-medium leading-5 text-[#576b95]" :class="{ 'privacy-blur': privacyMode }">
                   {{ post.displayName || post.username }}
-                </div>
+                </button>
 
                 <div
                     v-if="post.contentDesc"
@@ -569,7 +575,11 @@
 	                      <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 1-4.5 2.5C10.5 4 9.26 3 7.5 3A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
 	                    </svg>
 	                    <div class="break-words" :class="{ 'privacy-blur': privacyMode }">
-	                      {{ formatLikes(post.likes) }}
+	                      <template v-for="(name, index) in post.likes" :key="index">
+                          <span v-if="index">、</span><button type="button" class="enabled:cursor-pointer"
+                            :disabled="!post.likeUsernames?.[index]"
+                            @click.stop="openProfile($event, post.likeUsernames[index], name)">{{ cleanLikeName(name) }}</button>
+                        </template>
 	                    </div>
 	                  </div>
 
@@ -577,14 +587,14 @@
 
 	                  <div v-if="post.comments && post.comments.length > 0" class="space-y-1">
 	                    <div v-for="(c, idx) in post.comments" :key="c?.id || idx" class="text-xs leading-5 break-words">
-	                      <span class="font-medium text-[#576b95]" :class="{ 'privacy-blur': privacyMode }">
+	                      <button type="button" :disabled="!(c?.username)" @click.stop="openProfile($event, c?.username)" class="enabled:cursor-pointer font-medium text-[#576b95]" :class="{ 'privacy-blur': privacyMode }">
 	                        {{ cleanLikeName(c?.nickname || c?.displayName || c?.username || '') || '未知' }}
-	                      </span>
+	                      </button>
 	                      <template v-if="cleanLikeName(c?.refNickname || c?.refUsername || c?.refUserName || '')">
 	                        <span class="mx-1 text-gray-500">回复</span>
-	                        <span class="font-medium text-[#576b95]" :class="{ 'privacy-blur': privacyMode }">
+	                        <button type="button" :disabled="!(c?.refUsername || c?.refUserName)" @click.stop="openProfile($event, c?.refUsername || c?.refUserName)" class="enabled:cursor-pointer font-medium text-[#576b95]" :class="{ 'privacy-blur': privacyMode }">
 	                          {{ cleanLikeName(c?.refNickname || c?.refUsername || c?.refUserName || '') }}
-	                        </span>
+	                        </button>
 	                      </template>
 	                      <span class="text-gray-900" :class="{ 'privacy-blur': privacyMode }">:
                           <span v-for="(seg, sidx) in parseTextWithEmoji(String(c?.content || '').trim())" :key="sidx">
@@ -1124,6 +1134,10 @@ import { usePrivacyStore } from '~/stores/privacy'
 import { parseTextWithEmoji } from '~/lib/wechat-emojis'
 import { SNS_SETTING_USE_CACHE_KEY, readLocalBoolSetting } from '~/lib/desktop-settings'
 import { reportServerErrorFromError, reportServerErrorFromResponse } from '~/lib/server-error-logging'
+import { useRoute } from 'vue-router'
+import ContactProfileCard from '~/components/chat/ContactProfileCard.vue'
+import { useContactProfile } from '~/composables/chat/useContactProfile'
+import { getSnsMediaUrl as buildMediaUrl, normalizeMediaUrl as normalizeUrl, upgradeTencentHttps } from '~/lib/sns-media-url'
 import { selectSnsImageSource } from '~/lib/sns-media-source'
 
 useHead({ title: '朋友圈 - 微信数据分析助手' })
@@ -1199,7 +1213,31 @@ const snsUserQuery = ref('')
 const SNS_USER_RENDER_BATCH = 80
 const snsUserRenderLimit = ref(SNS_USER_RENDER_BATCH)
 // 空字符串表示“全部”
+const route = useRoute()
 const selectedSnsUser = ref('')
+const profilePosition = ref({})
+const profile = {
+  ...useContactProfile({ api, selectedAccount }),
+  selectedAccount,
+  privacyMode,
+  onMessageAvatarMouseLeave: () => {},
+  selectSnsUser: username => selectSnsUser(username)
+}
+const openProfile = (event, username, name) => {
+  if (!username) return
+  const rect = event.currentTarget.getBoundingClientRect()
+  const width = Math.min(400, window.innerWidth * 0.92)
+  const left = rect.right + width + 16 <= window.innerWidth ? rect.right + 8 : rect.left - width - 8
+  profilePosition.value = {
+    left: Math.max(8, left) + 'px',
+    top: Math.max(8, Math.min(rect.top, window.innerHeight - 700)) + 'px'
+  }
+  profile.openContactProfileCardAfterIntent({
+    cardId: username, username, displayName: name || event.currentTarget.textContent.trim(), avatar: postAvatarUrl(username)
+  })
+}
+watch(() => route?.query.username, username => selectSnsUser(username))
+
 const snsAvatarErrors = ref({})
 
 const shouldHideSnsUser = (item) => {
@@ -2658,144 +2696,10 @@ const postAvatarUrl = (username) => {
 }
 
 const cleanLikeName = (v) => String(v ?? '').replace(/\u00A0/g, ' ').trim()
-const formatLikes = (likes) => {
-  const arr = Array.isArray(likes) ? likes : []
-  const names = arr.map(cleanLikeName).filter(Boolean)
-  return names.join('、')
-}
-
-const normalizeMediaUrl = (u) => {
-  const raw = String(u || '').trim()
-  if (!raw) return ''
-  if (!/^https?:\/\//i.test(raw)) return raw
-  try {
-    const host = new URL(raw).hostname.toLowerCase()
-    if (host.endsWith('.qpic.cn') || host.endsWith('.qlogo.cn')) {
-      return `${apiBase}/chat/media/proxy_image?url=${encodeURIComponent(raw)}`
-    }
-  } catch {}
-  return raw
-}
-
-// WeFlow replaces http->https for SNS CDN URLs; do the same before proxying/fetching.
-const upgradeTencentHttps = (u) => {
-  const raw = String(u || '').trim()
-  if (!raw) return ''
-  if (!/^http:\/\//i.test(raw)) return raw
-  try {
-    const host = new URL(raw).hostname.toLowerCase()
-    if (host.endsWith('.qpic.cn') || host.endsWith('.qlogo.cn') || host.endsWith('.tc.qq.com') || host.endsWith('.video.qq.com') || host === 'snsvideo.c2c.wechat.com') {
-      return raw.replace(/^http:\/\//i, 'https://')
-    }
-  } catch {}
-  return raw
-}
-
-const normalizeHex32 = (value) => {
-  const raw = String(value ?? '').trim()
-  if (!raw) return ''
-  const hex = raw.replace(/[^0-9a-fA-F]/g, '').toLowerCase()
-  return hex.length >= 32 ? hex.slice(0, 32) : ''
-}
-
-const mediaSizeKey = (m) => {
-  const t = String(m?.type ?? '')
-  const w = String(m?.size?.width || m?.size?.w || '').trim()
-  const h = String(m?.size?.height || m?.size?.h || '').trim()
-  const total = String(m?.size?.totalSize || m?.size?.total_size || m?.size?.total || '').trim()
-  return `${t}:${w}:${h}:${total}`
-}
-
-const mediaSizeGroupIndex = (post, m, idx) => {
-  const list = Array.isArray(post?.media) ? post.media : []
-  const key = mediaSizeKey(m)
-  const i0 = Number(idx) || 0
-  if (!key || i0 <= 0) return i0
-  let count = 0
-  for (let i = 0; i < i0; i++) {
-    if (mediaSizeKey(list[i]) === key) count++
-  }
-  return count
-}
-
-const getSnsMediaUrl = (post, m, idx, rawUrl, options = {}) => {
-  const preferFull = !!options?.preferFull
-  const selectedSource = selectSnsImageSource(m, rawUrl, { preferFull })
-  const raw = upgradeTencentHttps(String(selectedSource.url || '').trim())
-  if (!raw) return ''
-  const rawLower = raw.toLowerCase()
-
-  // If backend already provides a local media endpoint, rewrite it to the effective API base
-  // (so web builds with a custom API port still work).
-  if (rawLower.startsWith('/api/')) return `${apiBase}${raw.slice(4)}`
-  if (rawLower.startsWith('blob:') || rawLower.startsWith('data:')) return raw
-
-  // For Moments images/thumbnails, prefer a backend endpoint that can decrypt local cache.
-  if (/^https?:\/\//i.test(raw)) {
-    try {
-      const host = new URL(raw).hostname.toLowerCase()
-      const isThumbRequest = selectedSource.kind === 'thumbnail'
-      if (
-        host.endsWith('.qpic.cn')
-        || host.endsWith('.qlogo.cn')
-        || host.endsWith('.tc.qq.com')
-        // video.qq.com 同时承载视频与加密封面，这里只代理封面，避免把视频送进图片接口。
-        || (host.endsWith('.video.qq.com') && isThumbRequest)
-        || (host === 'snsvideo.c2c.wechat.com' && isThumbRequest)
-      ) {
-        const acc = String(selectedAccount.value || '').trim()
-        const ct = String(post?.createTime || '').trim()
-        const w = String(m?.size?.width || m?.size?.w || '').trim()
-        const h = String(m?.size?.height || m?.size?.h || '').trim()
-        const ts = String(m?.size?.totalSize || m?.size?.total_size || m?.size?.total || '').trim()
-        const sizeIdx = mediaSizeGroupIndex(post, m, idx)
-        let md5 = normalizeHex32(m?.urlAttrs?.md5 || m?.thumbAttrs?.md5 || m?.urlAttrs?.MD5 || m?.thumbAttrs?.MD5)
-        if (!md5) {
-          const match = /[?&]md5=([0-9a-fA-F]{16,32})/.exec(raw)
-          if (match?.[1]) md5 = normalizeHex32(match[1])
-        }
-
-        const parts = new URLSearchParams()
-        if (acc) parts.set('account', acc)
-        if (ct) parts.set('create_time', ct)
-        if (w) parts.set('width', w)
-        if (h) parts.set('height', h)
-        if (/^\d+$/.test(ts)) parts.set('total_size', ts)
-        parts.set('idx', String(Number(sizeIdx) || 0))
-
-        const pid = String(post?.id || post?.tid || '').trim()
-        if (pid) parts.set('post_id', pid)
-
-        const mid = String(m?.id || '').trim()
-        if (mid) parts.set('media_id', mid)
-
-        const postType = String(post?.type || '1').trim()
-        if (postType) parts.set('post_type', postType)
-
-        const mediaType = String(m?.type || '2').trim()
-        if (mediaType) parts.set('media_type', mediaType)
-
-        const token = String(selectedSource.token || '').trim()
-        if (token) parts.set('token', token)
-
-        const key = String(selectedSource.key || '').trim()
-        if (key) parts.set('key', key)
-
-        parts.set('use_cache', snsUseCache.value ? '1' : '0')
-        // When cache is disabled, bust browser caching so backend really downloads+decrypts each time.
-        if (!snsUseCache.value) parts.set('_t', String(Date.now()))
-        if (md5) parts.set('md5', md5)
-        if (selectedSource.variant === 'full') parts.set('variant', 'full')
-        // 修改后端媒体匹配逻辑时递增版本号，避免浏览器复用旧的错误缓存。
-        parts.set('v', '16')
-        parts.set('url', raw)
-        return `${apiBase}/sns/media?${parts.toString()}`
-      }
-    } catch {}
-  }
-
-  return normalizeMediaUrl(raw)
-}
+const normalizeMediaUrl = (url) => normalizeUrl(apiBase, url)
+const getSnsMediaUrl = (...args) => buildMediaUrl({
+  apiBase, account: selectedAccount.value, useCache: snsUseCache.value
+}, ...args)
 
 const getMediaThumbSrc = (post, m, idx = 0) => {
   const source = selectSnsImageSource(m, '', { preferFull: false })
@@ -4321,7 +4225,9 @@ watch(
         resetExportSaveFeedback({ resetAutoSavedFor: true })
         snsUserQuery.value = ''
         resetSnsUserRenderWindow()
-        selectedSnsUser.value = ''
+        profile.closeContactProfileCard()
+        profile.contactProfileData.value = null
+        selectedSnsUser.value = oldV ? '' : String(route?.query.username || '').trim()
         snsUsers.value = []
         syncWarning.value = ''
         snsAvatarErrors.value = {}
@@ -4381,6 +4287,7 @@ onMounted(async () => {
 })
 
 const onGlobalClick = () => {
+  if (profile.contactProfileCardOpen.value) profile.closeContactProfileCard()
   if (contextMenu.value.visible) closeContextMenu()
 }
 
@@ -4393,6 +4300,7 @@ const onGlobalKeyDown = (e) => {
     return
   }
   if (String(e?.key || '') === 'Escape') {
+    profile.closeContactProfileCard()
     if (exportModalOpen.value) {
       closeExportModal()
       return
@@ -4446,6 +4354,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  profile.closeContactProfileCard()
   if (!process.client) return
   snsPageUnmounted = true
   stopSnsExportPolling()

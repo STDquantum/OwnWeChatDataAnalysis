@@ -53,7 +53,7 @@
           @mouseenter="onMessageAvatarMouseEnter(message)"
           @mouseleave="onMessageAvatarMouseLeave"
         >
-          <div class="message-avatar h-[34px] w-[34px] flex-shrink-0 overflow-hidden rounded-md bg-gray-300" :class="[message.isSent ? 'ml-2.5' : 'mr-2.5', { 'privacy-blur': privacyMode }]">
+          <div @click.stop="onMessageAvatarMouseEnter(message, true)" class="message-avatar h-[34px] w-[34px] flex-shrink-0 overflow-hidden rounded-md bg-gray-300" :class="[message.isSent ? 'ml-2.5' : 'mr-2.5', { 'privacy-blur': privacyMode }]">
             <div v-if="message.avatar" class="w-full h-full">
               <img
                 v-chat-lazy-src="message.avatar"

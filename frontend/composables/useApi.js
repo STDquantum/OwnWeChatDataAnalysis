@@ -421,7 +421,7 @@ export const useApi = () => {
     if (params && params.keyword) query.set('keyword', params.keyword)
     if (params && params.source) query.set('source', params.source)
     const url = '/sns/timeline' + (query.toString() ? `?${query.toString()}` : '')
-    return await request(url)
+    return await request(url, params?.signal ? { signal: params.signal } : {})
   }
 
   // 朋友圈联系人列表（按发圈数统计）
