@@ -149,3 +149,6 @@ pro-shots/
 /tools/wce_free_realtime_selftest.py
 /tools/wce_free_sns_autosync_test.py
 /tools/wce_free_sns_tail_test.py
+
+/.codex/config.toml
+/wechat-mcp.local.json
