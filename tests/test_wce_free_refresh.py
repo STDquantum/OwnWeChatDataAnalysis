@@ -301,6 +301,43 @@ def test_voice_shards_sync_without_message_scan(tmp_path, monkeypatch, chat_only
     assert scanned == ['message_0.db']
 
 
+@pytest.mark.parametrize("mode", ["chat", "background", "sns"])
+def test_refresh_scope_and_resource_only_change(tmp_path, monkeypatch, mode):
+    output = tmp_path / "decoded"
+    output.mkdir()
+    engine = rt.RealtimeEngine(tmp_path, output, b"k" * 32)
+    chat = {
+        "message_0.db", "biz_message_2.db", "media_12.db", "contact.db", "session.db",
+        "message_resource.db", "hardlink.db", "head_image.db", "emoticon.db", "message_revoke.db",
+    }
+    other = {"favorite.db", "general.db", "sns.db"}
+    for name in chat | other | {"media_path_index.db", "message_fts.db", "chat_search_index.db"}:
+        source = engine.storage / name.split(".")[0] / name
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.touch()
+
+    synced, scanned = [], []
+    def sync(tailer):
+        synced.append(tailer.source.name)
+        tailer.plain.touch()
+        return tailer.source.name == "hardlink.db"
+
+    monkeypatch.setattr(rt.WalTailer, "sync", sync)
+    monkeypatch.setattr(engine, "_username_map", lambda: {})
+    monkeypatch.setattr(engine, "_collect_new", lambda path, users: scanned.append(path.name) or [])
+    if mode == "sns":
+        engine.poll(only={"sns.db"})
+        assert synced == ["sns.db"] and not scanned
+        return
+    subscriber = engine.subscribe()
+    engine.loop_once(chat_only=mode == "chat")
+    assert set(synced) == (chat if mode == "chat" else chat | other)
+    assert scanned == ["biz_message_2.db", "message_0.db"]
+    event = subscriber.get_nowait()
+    assert event["type"] == "conversation_updated" and not event["contactsChanged"]
+    assert subscriber.empty()
+
+
 def test_contact_only_change_notifies_chat(tmp_path, monkeypatch):
     from types import SimpleNamespace
     engine = rt.RealtimeEngine(tmp_path, tmp_path, b'k' * 32)

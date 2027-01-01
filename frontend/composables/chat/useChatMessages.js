@@ -794,6 +794,7 @@ export const useChatMessages = ({
       url: u,
       id: String(source?.id || source?.messageId || u),
       createTime: Number(source?.createTime || 0),
+      liveUrls: (!source?.imageUrl || source.imageUrl === u) ? source?.liveUrls || [] : [],
       label: String(source?.label || source?.content || '').trim()
     }
   }
@@ -854,6 +855,7 @@ export const useChatMessages = ({
     previewImageIndex.value = -1
   }
 
+  const previewLiveUrls = computed(() => previewImageItems.value[previewImageIndex.value]?.liveUrls || [])
   const previewImageCount = computed(() => previewImageItems.value.length)
   const canSwitchPreviewImage = computed(() => previewImageItems.value.length > 1)
 
@@ -893,7 +895,7 @@ export const useChatMessages = ({
   const toResourceItem = (message) => {
     const renderType = String(message?.renderType || '').trim()
     if (renderType === 'image' && message?.imageUrl) {
-      const variant = getResourceImageVariant(message)
+      const variant = message.liveUrls?.length ? '实况' : getResourceImageVariant(message)
       return {
         id: String(message?.id || `image:${message?.localId || ''}:${message?.imageUrl || ''}`),
         kind: 'image',
@@ -902,7 +904,7 @@ export const useChatMessages = ({
         createTime: Number(message?.createTime || 0),
         message,
         variant,
-        variantShort: variant === '大图' ? '大' : '缩'
+        variantShort: variant === '实况' ? '实' : variant === '大图' ? '大' : '缩'
       }
     }
     if (renderType === 'video' && (message?.videoThumbUrl || message?.videoUrl)) {
@@ -1074,7 +1076,7 @@ export const useChatMessages = ({
     }
     const gallery = resourceItems.value
       .filter((item) => item.kind === 'image' && item.url)
-      .map((item) => ({ url: item.url, id: item.id, createTime: item.createTime, label: item.variant }))
+      .map((item) => ({ url: item.url, id: item.id, createTime: item.createTime, label: item.variant, liveUrls: item.message?.liveUrls }))
     openImagePreview(resource.url, gallery)
   }
 
@@ -2142,6 +2144,7 @@ export const useChatMessages = ({
     previewImageUrl,
     previewImageItems,
     previewImageIndex,
+    previewLiveUrls,
     previewImageCount,
     previewImageCounterText,
     canSwitchPreviewImage,

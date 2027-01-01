@@ -3588,3 +3588,66 @@ async def open_chat_media_folder(
         resp["materialized"] = bool(materialized_ok) if "materialized_ok" in locals() else bool(file_found)
         resp["opened"] = str(opened_kind) if "opened_kind" in locals() else "unknown"
     return resp
+
+def _embedded_live_clip(data: bytes) -> bytes:
+    if not data.startswith(b"\xff\xd8"):
+        return b""
+    start = data.find(b"ftyp", 4) - 4
+    if start < 2 or b"\xff\xd9" not in data[:start]:
+        return b""
+    clip = data[start:]
+    if not (16 <= int.from_bytes(clip[:4], "big") <= 1024):
+        return b""
+    return clip if b"moov" in clip and b"mdat" in clip else b""
+
+
+def _cache_live_clip(clip: bytes, target: Path) -> None:
+    import tempfile
+    from ..media_helpers import _find_ffmpeg_executable
+
+    executable = _find_ffmpeg_executable()
+    if not executable:
+        raise HTTPException(503, "FFmpeg unavailable")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        source = Path(tmp) / "source.mp4"
+        output = Path(tmp) / "preview.mp4"
+        source.write_bytes(clip)
+        try:
+            subprocess.run(
+                [executable, "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file",
+                 "-f", "mov", "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?",
+                 "-t", "30", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                 "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                 "-threads", "3", "-c:a", "aac", "-movflags", "+faststart", str(output)],
+                timeout=60, check=True, capture_output=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if not target.exists():
+                output.replace(target)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise HTTPException(422, "Cannot convert live clip") from exc
+
+
+@router.get("/api/chat/media/live-photo", summary="读取聊天原图内嵌的实况视频")
+async def get_embedded_live_photo(md5: str, account: str, username: str):
+    if not re.fullmatch("[a-fA-F0-9]{32}", md5):
+        raise HTTPException(400, "Invalid image id")
+    target = _resolve_account_dir(account) / "live_preview" / (md5.lower() + ".mp4")
+    if not target.is_file():
+        account_dir = _resolve_account_dir(account)
+        root = _resolve_account_wxid_dir(account_dir)
+        clip = b""
+        if root:
+            folder = root / "msg" / "attach" / hashlib.md5(username.encode()).hexdigest()
+            for path in folder.glob(f"*/Img/{md5.lower()}_h.dat"):
+                data, _ = await asyncio.to_thread(
+                    _read_and_maybe_decrypt_media, path, account_dir=account_dir, weixin_root=root
+                )
+                clip = _embedded_live_clip(data)
+                if clip:
+                    break
+        if not clip:
+            raise HTTPException(404, "No embedded video")
+        await asyncio.to_thread(_cache_live_clip, clip, target)
+    return FileResponse(target, media_type="video/mp4", headers={"Cache-Control": "private, max-age=3600"})

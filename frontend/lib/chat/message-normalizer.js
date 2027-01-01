@@ -301,6 +301,18 @@ export const createMessageNormalizer = ({
       url: msg.url || '',
       recordItem: msg.recordItem || '',
       announcementItems: msg.announcementItems,
+      liveUrls: msg.liveVideoMd5s?.length ? [
+        ...(msg.imageMd5 ? [buildAccountMediaUrl(apiBase, '/chat/media/live-photo', [
+          `account=${encodeURIComponent(account)}`,
+          `username=${encodeURIComponent(username)}`,
+          `md5=${encodeURIComponent(msg.imageMd5)}`
+        ])] : []),
+        ...msg.liveVideoMd5s.map(md5 => buildAccountMediaUrl(apiBase, '/chat/media/video', [
+          `account=${encodeURIComponent(account)}`,
+          `username=${encodeURIComponent(username)}`,
+          `md5=${encodeURIComponent(md5)}`
+        ]))
+      ] : [],
       imageMd5: msg.imageMd5 || '',
       imageFileId: msg.imageFileId || '',
       ...normalizeImageGroupMetadata(msg),

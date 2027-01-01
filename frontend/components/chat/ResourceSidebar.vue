@@ -67,7 +67,9 @@
               :class="resourceCardClass"
               :title="row.item.kind === 'video' ? '打开视频' : `打开图片（${row.item.variant}）`"
               style="content-visibility: auto; contain-intrinsic-size: 80px 80px;"
-              @click="openResourcePreview(row.item)"
+              @mouseenter="hoveredLive = row.item.id"
+              @mouseleave="hoveredLive = null"
+              @click="hoveredLive = null; openResourcePreview(row.item)"
             >
               <img
                 v-if="row.item.thumbUrl"
@@ -82,6 +84,10 @@
               <div v-else class="resource-empty flex h-full w-full items-center justify-center text-[11px]">
                 无预览
               </div>
+              <LivePlayback
+                v-if="hoveredLive === row.item.id && row.item.message?.liveUrls?.length && !privacyMode"
+                :urls="row.item.message.liveUrls"
+              />
               <div
                 class="absolute left-1 top-1 rounded bg-black/55 text-white"
                 :class="resourceBadgeClass"
@@ -133,6 +139,7 @@
 </template>
 
 <script>
+import LivePlayback from './LivePlayback.vue'
 import { computed, defineComponent, nextTick, ref, watch } from 'vue'
 
 const readMaybeRef = (value) => {
@@ -142,10 +149,12 @@ const readMaybeRef = (value) => {
 
 export default defineComponent({
   name: 'ResourceSidebar',
+  components: { LivePlayback },
   props: {
     state: { type: Object, required: true }
   },
   setup(props) {
+    const hoveredLive = ref(null)
     const resourceScrollRef = ref(null)
     let ensureScheduled = false
 
@@ -231,6 +240,7 @@ export default defineComponent({
 
     return {
       ...props.state,
+      hoveredLive,
       resourceScrollRef,
       resourceCardClass,
       resourceImageClass,

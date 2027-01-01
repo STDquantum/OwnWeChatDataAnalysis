@@ -536,6 +536,13 @@
           @pointercancel="endPreviewDrag"
           @lostpointercapture="endPreviewDrag"
         >
+        <LivePlayback
+          v-if="previewLiveUrls?.length"
+          :key="previewImageUrl"
+          :urls="previewLiveUrls"
+          :transform-style="previewImageTransformStyle"
+          preview
+        />
       </div>
 
       <button
@@ -970,6 +977,7 @@
 <script>
 import { defineComponent, watch } from 'vue'
 import { useImagePreviewTransform } from '~/lib/useImagePreviewTransform'
+import LivePlayback from './LivePlayback.vue'
 import ChatExportDialog from '~/components/chat/ChatExportDialog.vue'
 import ChatHistoryFloatingWindows from '~/components/chat/ChatHistoryFloatingWindows.vue'
 
@@ -980,7 +988,7 @@ const readMaybeRef = (value) => {
 
 export default defineComponent({
   name: 'ChatOverlays',
-  components: { ChatExportDialog, ChatHistoryFloatingWindows },
+  components: { LivePlayback, ChatExportDialog, ChatHistoryFloatingWindows },
   props: {
     state: { type: Object, required: true }
   },

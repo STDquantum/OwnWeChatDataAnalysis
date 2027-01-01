@@ -34,12 +34,19 @@ from .sqlite_wal import _checksum, merge_wal_snapshot
 _ACCOUNT_SUFFIX_RE = re.compile(r"_[0-9a-f]{4}$")
 _MESSAGE_DB_RE = re.compile(r"^(message|biz_message)_\d+\.db$")
 _MEDIA_DB_RE = re.compile(r"^media_\d+\.db$")
+# Keep source selection separate from message scanning. Resource updates may
+# arrive after the message, without changing the conversation or message DB.
+_CHAT_DATABASES = frozenset({
+    "session.db", "contact.db", "message_revoke.db",
+    "message_resource.db", "hardlink.db", "head_image.db", "emoticon.db",
+})
+_BACKGROUND_DATABASES = frozenset({"sns.db", "favorite.db", "general.db"})
 PAGE = crypto.PAGE
 
 
 def _is_chat_source(name: str) -> bool:
     # VoiceInfo lives in media shards. Only message shards have Msg_* tables.
-    return (name in ("session.db", "contact.db")
+    return (name in _CHAT_DATABASES
             or bool(_MESSAGE_DB_RE.match(name) or _MEDIA_DB_RE.match(name)))
 
 
@@ -302,8 +309,7 @@ class RealtimeEngine:
         for db in sorted(self.storage.rglob("*.db")):
             if db.name.endswith("-wal"):
                 continue
-            # Contact remarks can change without a new message or session update.
-            if db.name != "sns.db" and not _is_chat_source(db.name):
+            if db.name not in _BACKGROUND_DATABASES and not _is_chat_source(db.name):
                 continue
             rel = db.relative_to(self.storage)
             plain = self.decrypted_dir / f"{db.stem}.db"

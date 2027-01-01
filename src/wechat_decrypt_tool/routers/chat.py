@@ -110,6 +110,14 @@ _REALTIME_SYNC_MU = threading.Lock()
 _REALTIME_SYNC_LOCKS: dict[tuple[str, str], threading.Lock] = {}
 
 
+def _live_video_md5s(xml: str) -> list[str]:
+    match = re.search(r"<live\b[^>]*>(.*?)</live>", xml or "", re.S)
+    if not match:
+        return []
+    values = [_extract_xml_tag_text(match.group(1), tag) for tag in ("md5", "hdmd5")]
+    return list(dict.fromkeys(v.lower() for v in values if _is_hex_md5(v)))
+
+
 def _is_hex_md5(value: Any) -> bool:
     s = str(value or "").strip().lower()
     return len(s) == 32 and all(c in "0123456789abcdef" for c in s)
@@ -1852,6 +1860,7 @@ def _append_full_messages_from_rows(
                 "recordItem": record_item,
                 **({"announcementItems": announcement_items} if announcement_items else {}),
                 "imageMd5": image_md5,
+                "liveVideoMd5s": _live_video_md5s(raw_text) if local_type == 3 else [],
                 "imageFileId": image_file_id,
                 "imageGroupType": image_group_type,
                 "imageGroupId": image_group_id,
@@ -3744,6 +3753,7 @@ def _collect_chat_messages(
                         "recordItem": record_item,
                         **({"announcementItems": announcement_items} if announcement_items else {}),
                         "imageMd5": image_md5,
+                        "liveVideoMd5s": _live_video_md5s(raw_text) if local_type == 3 else [],
                         "imageFileId": image_file_id,
                         "imageGroupType": image_group_type,
                         "imageGroupId": image_group_id,
@@ -4879,6 +4889,7 @@ def list_chat_messages(
                         "recordItem": record_item,
                         **({"announcementItems": announcement_items} if announcement_items else {}),
                         "imageMd5": image_md5,
+                        "liveVideoMd5s": _live_video_md5s(raw_text) if local_type == 3 else [],
                         "imageFileId": image_file_id,
                         "emojiMd5": emoji_md5,
                         "emojiUrl": emoji_url,
