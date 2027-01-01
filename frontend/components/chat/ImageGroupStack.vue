@@ -485,7 +485,7 @@ const onLostPointerCapture = (event) => {
 const previewItem = (item) => {
   const url = String(item?.imageUrl || '').trim()
   if (!url || typeof props.state?.openImagePreview !== 'function') return
-  props.state.openImagePreview(url, items.value)
+  props.state.openImagePreview(url, null, item.id)
 }
 
 const onCardClick = (event, index) => {

@@ -787,90 +787,82 @@ export const useChatMessages = ({
     return bounds.height > 0 && bounds.bottom > viewport.top && bounds.top < viewport.bottom
   }
 
-  const toImagePreviewItem = (url, source = {}) => {
-    const u = String(url || '').trim()
-    if (!u) return null
-    return {
-      url: u,
-      id: String(source?.id || source?.messageId || u),
-      createTime: Number(source?.createTime || 0),
-      liveUrls: (!source?.imageUrl || source.imageUrl === u) ? source?.liveUrls || [] : [],
-      label: String(source?.label || source?.content || '').trim()
-    }
+  const previewSource = ref('')
+  const galleryItems = source => {
+    const items = source === 'resources' ? resourceItems.value.slice().reverse()
+      : source === 'chat' ? messages.value : source
+    return items.map(item => {
+      if (typeof item === 'string') return { url: item }
+      if (item?.url) return { ...item, liveUrls: item.liveUrls || item.message?.liveUrls }
+      return toResourceItem(item)
+    }).filter(item => item?.url)
   }
 
-  const buildPreviewGalleryFromLoadedMessages = () => {
-    const list = Array.isArray(messages.value) ? messages.value : []
-    const out = []
-    const seen = new Set()
-    const push = (url, source = {}) => {
-      const item = toImagePreviewItem(url, source)
-      if (!item || seen.has(item.url)) return
-      seen.add(item.url)
-      out.push(item)
-    }
-    for (const message of list) {
-      if (message?.renderType === 'image') {
-        push(message.imageUrl, message)
-      }
-      if (message?.renderType === 'emoji') {
-        push(message.emojiUrl, { ...message, id: `${message.id || ''}:emoji`, label: message.content || '表情' })
-      }
-      if (message?.quoteImageUrl) {
-        push(message.quoteImageUrl, { ...message, id: `${message.id || ''}:quote-image` })
-      }
-      if (message?.quoteThumbUrl) {
-        push(message.quoteThumbUrl, { ...message, id: `${message.id || ''}:quote-thumb` })
-      }
-    }
-    return out
+  const selectPreview = index => {
+    const item = previewImageItems.value[index]
+    const video = item?.kind === 'video'
+    previewImageIndex.value = index
+    previewImageUrl.value = video ? null : item?.url || null
+    previewVideoUrl.value = video ? item.url : null
+    previewVideoPosterUrl.value = video ? item.thumbUrl || '' : ''
+    previewVideoError.value = ''
   }
 
-  const openImagePreview = (url, gallery = null) => {
+  const openPreview = (url, source, poster, id) => {
     const target = String(url || '').trim()
-    previewImageUrl.value = target || null
-    const source = Array.isArray(gallery) && gallery.length ? gallery : buildPreviewGalleryFromLoadedMessages()
-    const normalized = []
-    const seen = new Set()
-    for (const item of source) {
-      const next = typeof item === 'string' ? toImagePreviewItem(item) : toImagePreviewItem(item?.url || item?.imageUrl || item?.thumbUrl, item)
-      if (!next || seen.has(next.url)) continue
-      seen.add(next.url)
-      normalized.push(next)
-    }
-    if (target && !seen.has(target)) {
-      normalized.push(toImagePreviewItem(target))
-    }
-    previewImageItems.value = normalized.filter(Boolean)
-    previewImageIndex.value = previewImageItems.value.findIndex((item) => String(item?.url || '') === target)
-    if (previewImageIndex.value < 0 && previewImageItems.value.length) {
-      previewImageIndex.value = 0
-      previewImageUrl.value = previewImageItems.value[0].url
-    }
+    if (!target) return
+    const list = galleryItems(source)
+    const index = list.findIndex(item => item.url === target && (!id || item.id === String(id)))
+    previewSource.value = index < 0 || Array.isArray(source) ? '' : source
+    previewImageItems.value = index < 0
+      ? [{ url: target, kind: poster == null ? 'image' : 'video', thumbUrl: poster }]
+      : list
+    selectPreview(Math.max(0, index))
   }
-
+  const openImagePreview = (url, gallery, id) => openPreview(url, gallery || 'chat', null, id)
+  const openVideoPreview = (url, poster, id) => openPreview(url, 'chat', poster || '', id)
   const closeImagePreview = () => {
-    previewImageUrl.value = null
+    previewSource.value = ''
     previewImageItems.value = []
-    previewImageIndex.value = -1
+    selectPreview(-1)
   }
+  const closeVideoPreview = closeImagePreview
 
   const previewLiveUrls = computed(() => previewImageItems.value[previewImageIndex.value]?.liveUrls || [])
   const previewImageCount = computed(() => previewImageItems.value.length)
-  const canSwitchPreviewImage = computed(() => previewImageItems.value.length > 1)
+  const hasOlderMedia = computed(() => previewSource.value === 'resources' ? resourceHasMore.value
+    : previewSource.value === 'chat' && !searchContext.value?.active && hasMoreMessages.value)
+  const canPrevMedia = computed(() => previewImageIndex.value > 0 || hasOlderMedia.value)
+  const canNextMedia = computed(() => previewImageIndex.value + 1 < previewImageCount.value)
+  const canSwitchPreviewImage = computed(() => canPrevMedia.value || canNextMedia.value)
 
-  const switchPreviewImage = (direction) => {
-    const list = previewImageItems.value
-    if (!Array.isArray(list) || list.length <= 1) return
-    const current = Number(previewImageIndex.value || 0)
-    const step = Number(direction || 0) < 0 ? -1 : 1
-    const next = (current + step + list.length) % list.length
-    previewImageIndex.value = next
-    previewImageUrl.value = String(list[next]?.url || '') || null
+  const showPrevPreviewImage = async () => {
+    if (previewImageIndex.value > 0) return selectPreview(previewImageIndex.value - 1)
+    const anchor = previewImageItems.value[0]
+    const resources = previewSource.value === 'resources'
+    const cursor = () => {
+      if (resources) return resourceOffset.value
+      const meta = messagesMeta.value[selectedContact.value?.username]
+      return [messages.value.length, meta?.nextScanOffset, meta?.nextFilterOffset].join(':')
+    }
+    while (anchor && hasOlderMedia.value) {
+      const before = cursor()
+      if (resources) await loadResourceItems()
+      else await loadMoreMessages()
+      if (cursor() === before || previewImageIndex.value !== 0 || previewImageItems.value[0] !== anchor) return
+      const list = galleryItems(previewSource.value)
+      const index = list.findIndex(item => item.id === anchor.id)
+      if (index < 0) return
+      if (index > 0) {
+        previewImageItems.value = list
+        selectPreview(index - 1)
+        return
+      }
+    }
   }
-
-  const showPrevPreviewImage = () => switchPreviewImage(-1)
-  const showNextPreviewImage = () => switchPreviewImage(1)
+  const showNextPreviewImage = () => {
+    if (canNextMedia.value) selectPreview(previewImageIndex.value + 1)
+  }
 
   const previewImageCounterText = computed(() => {
     const total = previewImageItems.value.length
@@ -899,6 +891,7 @@ export const useChatMessages = ({
       return {
         id: String(message?.id || `image:${message?.localId || ''}:${message?.imageUrl || ''}`),
         kind: 'image',
+        liveUrls: message.liveUrls,
         url: String(message.imageUrl || ''),
         thumbUrl: String(message.imageUrl || ''),
         createTime: Number(message?.createTime || 0),
@@ -1070,26 +1063,7 @@ export const useChatMessages = ({
 
   const openResourcePreview = (resource) => {
     if (!resource) return
-    if (resource.kind === 'video') {
-      openVideoPreview(resource.url, resource.thumbUrl)
-      return
-    }
-    const gallery = resourceItems.value
-      .filter((item) => item.kind === 'image' && item.url)
-      .map((item) => ({ url: item.url, id: item.id, createTime: item.createTime, label: item.variant, liveUrls: item.message?.liveUrls }))
-    openImagePreview(resource.url, gallery)
-  }
-
-  const openVideoPreview = (url, poster) => {
-    previewVideoUrl.value = String(url || '').trim() || null
-    previewVideoPosterUrl.value = String(poster || '').trim()
-    previewVideoError.value = ''
-  }
-
-  const closeVideoPreview = () => {
-    previewVideoUrl.value = null
-    previewVideoPosterUrl.value = ''
-    previewVideoError.value = ''
+    openPreview(resource.url, 'resources', resource.kind === 'video' ? resource.thumbUrl : null, resource.id)
   }
 
   const onPreviewVideoError = () => {
@@ -2063,7 +2037,6 @@ export const useChatMessages = ({
     highlightServerIdStr.value = ''
     clearExpandedImageGroups()
     closeImagePreview()
-    closeVideoPreview()
     resetResourceState()
     resourceSidebarOpen.value = false
   }
@@ -2148,6 +2121,8 @@ export const useChatMessages = ({
     previewImageCount,
     previewImageCounterText,
     canSwitchPreviewImage,
+    canPrevMedia,
+    canNextMedia,
     previewVideoUrl,
     previewVideoPosterUrl,
     previewVideoError,

@@ -86,12 +86,19 @@ const shared = {
   shouldShowEmojiDownload: () => false,
   transcribeVoiceLocally: transcribe,
   openMediaContextMenu: event => event.preventDefault(),
-  openImagePreview: url => props.state.openImagePreview(url, [url])
+  openImagePreview: (url, _, id) => openFlattenPreview(url, id),
+  openVideoPreview: (url, _, id) => openFlattenPreview(url, id)
+}
+
+function openFlattenPreview(url, id) {
+  const gallery = pages.value.flatMap(page => page.items.map(item => item.message))
+    .sort((a, b) => a.createTime - b.createTime)
+  props.state.openImagePreview(url, gallery, id)
 }
 
 function previewMedia(message) {
-  if (message.renderType === 'video' && message.videoUrl) props.state.openVideoPreview(message.videoUrl, message.videoThumbUrl)
-  else if (message.imageUrl) shared.openImagePreview(message.imageUrl)
+  if (message.renderType === 'video' && message.videoUrl) openFlattenPreview(message.videoUrl, message.id)
+  else if (message.imageUrl) openFlattenPreview(message.imageUrl, message.id)
 }
 function setTranscript(id, text) {
   for (const page of pages.value) for (const { message } of page.items) {

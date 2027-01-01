@@ -55,7 +55,7 @@
                     :data-image-group-key="message.imageGroupKey || undefined"
                     :data-image-group-item-index="message.imageGroupExpanded ? message.imageGroupItemIndex : undefined"
                     :data-image-group-message-id="message.imageGroupExpanded ? message.id : undefined"
-                    @click="message.imageUrl && openImagePreview(message.imageUrl)"
+                    @click="message.imageUrl && openImagePreview(message.imageUrl, null, message.id)"
                     @contextmenu="openMediaContextMenu($event, message, 'image')"
                   >
                       <img
@@ -139,7 +139,7 @@
                         v-if="message.videoThumbUrl && message.videoUrl"
                         type="button"
                         class="absolute inset-0 flex items-center justify-center"
-                        @click.stop="openVideoPreview(message.videoUrl, message.videoThumbUrl)"
+                        @click.stop="openVideoPreview(message.videoUrl, message.videoThumbUrl, message.id)"
                       >
                         <div class="w-12 h-12 rounded-full bg-black/45 flex items-center justify-center">
                           <svg class="w-6 h-6 text-white" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>

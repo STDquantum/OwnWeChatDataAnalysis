@@ -1,8 +1,8 @@
 <template>
   <div class="conversation-pane flex-1 flex flex-col min-h-0 min-w-0">
     <div v-if="selectedContact" class="flex-1 flex flex-col min-h-0 min-w-0 relative">
-      <div class="chat-header">
-        <div class="flex min-w-0 items-center gap-3">
+      <div class="chat-header shrink-0">
+        <div class="chat-identity flex min-w-0 items-center gap-3">
           <h2 class="chat-header-title flex min-w-0 items-center gap-1.5 text-base font-medium">
             <span class="min-w-0 truncate" :class="{ 'privacy-blur': privacyMode }">{{ selectedContact.name }}</span>
             <span
@@ -33,7 +33,7 @@
             <span>群公告</span>
           </button>
         </div>
-        <div class="ml-auto flex shrink-0 items-center gap-2">
+        <div class="chat-actions ml-auto flex shrink-0 items-center gap-2">
           <button
             type="button"
             class="header-btn-icon"
@@ -223,3 +223,47 @@ export default defineComponent({
   }
 })
 </script>
+
+<style scoped>
+.conversation-pane {
+  container-type: inline-size;
+}
+
+@container (max-width: 580px) {
+  .chat-header {
+    height: auto;
+    min-height: 56px;
+    padding: 6px 8px;
+    position: relative;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+
+  .chat-identity {
+    min-height: 32px;
+    padding-inline: 4px 90px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .chat-actions {
+    margin: 0;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0;
+  }
+
+  .header-btn-icon {
+    width: 28px;
+    height: 28px;
+  }
+
+  .message-filter-select {
+    position: absolute;
+    top: 6px;
+    right: 8px;
+    max-width: min(90px, 45%);
+  }
+}
+</style>

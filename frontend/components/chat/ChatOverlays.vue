@@ -513,10 +513,10 @@
         </div>
       </transition>
 
-    <!-- 图片预览弹窗 (全局固定定位) -->
-    <div v-if="previewImageUrl" 
+    <!-- 媒体预览弹窗 (全局固定定位) -->
+    <div v-if="previewImageUrl || previewVideoUrl"
       class="media-preview-overlay z-[13000] bg-black/90 flex items-center justify-center cursor-zoom-out"
-      title="滚轮缩放，放大后拖动图片"
+      :title="previewVideoUrl ? '滚轮缩放，方向键快退或快进 5 秒' : '滚轮缩放，放大后拖动图片'"
       @click="closeImagePreview"
       @wheel.prevent.stop="onPreviewImageWheel"
     >
@@ -524,7 +524,26 @@
         class="relative max-w-[96vw] max-h-[96vh] flex items-center justify-center cursor-default"
         @click.stop
       >
-        <img
+        <video
+          v-if="previewVideoUrl"
+          ref="previewPlayer"
+          :style="previewImageTransformStyle"
+          :key="previewImageIndex + previewVideoUrl"
+          :src="previewVideoUrl"
+          :poster="previewVideoPosterUrl"
+          class="max-w-[90vw] max-h-[90vh] object-contain"
+          controls
+          autoplay
+          playsinline
+          @error="onPreviewVideoError"
+        ></video>
+        <ErrorNotice
+          v-if="previewVideoUrl && previewVideoError"
+          :message="previewVideoError"
+          compact
+          class="mt-3 text-xs text-red-200 text-center max-w-[90vw]"
+        />
+        <img v-if="previewImageUrl"
           :src="previewImageUrl"
           alt="预览"
           class="max-w-[90vw] max-h-[90vh] object-contain select-none"
@@ -546,10 +565,10 @@
       </div>
 
       <button
-        v-if="canSwitchPreviewImage"
+        v-if="canPrevMedia"
         type="button"
         class="absolute left-4 top-1/2 flex h-12 w-12 -translate-y-1/2 items-center justify-center rounded-full bg-black/35 text-white/85 shadow-lg transition hover:bg-black/55 hover:text-white"
-        title="上一张"
+        title="上一个"
         @click.stop="showPrevPreviewImage"
       >
         <svg class="h-7 w-7" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -558,10 +577,10 @@
       </button>
 
       <button
-        v-if="canSwitchPreviewImage"
+        v-if="canNextMedia"
         type="button"
         class="absolute right-4 top-1/2 flex h-12 w-12 -translate-y-1/2 items-center justify-center rounded-full bg-black/35 text-white/85 shadow-lg transition hover:bg-black/55 hover:text-white"
-        title="下一张"
+        title="下一个"
         @click.stop="showNextPreviewImage"
       >
         <svg class="h-7 w-7" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -608,41 +627,6 @@
         aria-label="关闭预览" title="关闭预览 (Esc)"
         class="absolute top-16 right-6 text-white/80 hover:text-white p-2 rounded-full bg-black/30 hover:bg-black/50 transition-colors"
         @click="closeImagePreview">
-        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
-        </svg>
-      </button>
-    </div>
-
-    <!-- 视频预览弹窗 (全局固定定位) -->
-    <div
-      v-if="previewVideoUrl"
-      class="media-preview-overlay z-[13000] bg-black/90 flex items-center justify-center"
-      @click="closeVideoPreview"
-    >
-      <div class="relative max-w-[92vw] max-h-[92vh] flex flex-col items-center" @click.stop>
-        <video
-          :key="previewVideoUrl"
-          :src="previewVideoUrl"
-          :poster="previewVideoPosterUrl"
-          class="max-w-[90vw] max-h-[90vh] object-contain"
-          controls
-          autoplay
-          playsinline
-          @error="onPreviewVideoError"
-        ></video>
-        <ErrorNotice
-          v-if="previewVideoError"
-          :message="previewVideoError"
-          compact
-          class="mt-3 text-xs text-red-200 text-center max-w-[90vw]"
-        />
-      </div>
-      <button
-        aria-label="关闭预览" title="关闭预览 (Esc)"
-        class="absolute top-16 right-6 text-white/80 hover:text-white p-2 rounded-full bg-black/30 hover:bg-black/50 transition-colors"
-        @click.stop="closeVideoPreview"
-      >
         <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
         </svg>
@@ -975,7 +959,7 @@
 </template>
 
 <script>
-import { defineComponent, watch } from 'vue'
+import { defineComponent, ref, watch } from 'vue'
 import { useImagePreviewTransform } from '~/lib/useImagePreviewTransform'
 import LivePlayback from './LivePlayback.vue'
 import ChatExportDialog from '~/components/chat/ChatExportDialog.vue'
@@ -993,6 +977,7 @@ export default defineComponent({
     state: { type: Object, required: true }
   },
   setup(props) {
+    const previewPlayer = ref(null)
     const imageTransform = useImagePreviewTransform()
 
     const canShowLocalVoiceContextAction = (message) => {
@@ -1020,15 +1005,23 @@ export default defineComponent({
     }
 
     watch(
-      () => readMaybeRef(props.state.previewImageUrl),
-      (url, _, onCleanup) => {
+      () => [readMaybeRef(props.state.previewImageUrl), readMaybeRef(props.state.previewVideoUrl), readMaybeRef(props.state.previewImageIndex)],
+      ([url, video], _, onCleanup) => {
         imageTransform.resetPreviewImageTransform()
-        if (!url || typeof document === 'undefined') return
+        if ((!url && !video) || typeof document === 'undefined') return
         const onArrow = event => {
-          if (event.altKey || event.ctrlKey || event.metaKey || !readMaybeRef(props.state.canSwitchPreviewImage)) return
+          if (event.altKey || event.ctrlKey || event.metaKey || (!video && !readMaybeRef(props.state.canSwitchPreviewImage))) return
           if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
           event.preventDefault()
           event.stopPropagation()
+          if (video) {
+            const player = previewPlayer.value
+            if (player && Number.isFinite(player.duration)) {
+              const delta = event.key === 'ArrowLeft' ? -5 : 5
+              player.currentTime = Math.max(0, Math.min(player.duration, player.currentTime + delta))
+            }
+            return
+          }
           if (event.key === 'ArrowLeft') props.state.showPrevPreviewImage()
           else props.state.showNextPreviewImage()
         }
@@ -1041,6 +1034,7 @@ export default defineComponent({
     return {
       ...props.state,
       ...imageTransform,
+      previewPlayer,
       canShowLocalVoiceContextAction,
       onTranscribeVoiceLocallyClick,
     }
